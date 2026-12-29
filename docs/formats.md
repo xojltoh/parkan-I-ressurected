@@ -119,9 +119,43 @@ sound come first, then pictures and sound by turns. `INTRO*`, `INDOOR`,
 `OUTDOOR`, `DEATH*` and `FINAL` have 480 lines, the others 248, for the window
 of the cockpit.
 
-`formats/src/runs.rs` decodes `mrle`, `formats/src/indeo3.rs` `iv32`; all 50 films were compared with FFmpeg
-pixel by pixel and are the same. The code books were measured with made-up
+`formats/src/runs.rs` decodes `mrle`, `formats/src/indeo3.rs` `iv32` and
+`formats/src/indeo4.rs` `iv41`; all films were compared with FFmpeg pixel by
+pixel and are the same. The code books and tables were measured with made-up
 films in FFmpeg.
+
+### Indeo 4 (`iv41`)
+
+The game's four films use a part of what the codec can do. Bits are read from
+the lowest of each byte. A code is k ones and a zero, then as many bits as row
+k of its book says, highest first; the last row has no zero.
+
+- **Picture**: 18 bits `3fff8`; kind (3 bits: 0 and 1 still, 2 moving, 4 moving
+  and not used by later ones); 2 bits 0; optional length (24); locked;
+  size (3: 0 is 640 by 480, 7 is followed by height and width of 16 bits);
+  tiles; 2 bits 0; twice 2 bits for the number of bands (3 is one); optional
+  number (20) and time (8); book for macroblocks and for blocks (optional, 3
+  bits, 7: its rows follow, a count and numbers of 4 bits); optional table of
+  runs (3); an unknown flag; whether all macroblocks name a strength;
+  strength (5); optional 3 bits; optional checksum (16); optional bytes, each
+  after a 1; an ignored bit.
+- **Plane**, of brightness, red and blue: number (2); band (4); empty;
+  optional length of the header (16); motion (2, 1 is by half pixels);
+  optional checksum (16); size of blocks (2: 0 is 8 in macroblocks of 16, 2 is
+  4 in macroblocks of 4); whether motion and strength are those of the
+  brightness; strength (5); whether transform (5), order (4) and matrix (5)
+  are as before; book for blocks; optional table of runs (3); optional swaps
+  of its entries, a count and pairs of 8 bits. Then empty; length (8, or 255
+  and 24) from this byte on; headers of all macroblocks; all coefficients.
+- **Macroblock**: empty; whether it stays (moving pictures); a bit for each
+  block with coefficients; change of the strength; motion down and right,
+  relative to the last macroblock with one. Colors have the first and the
+  third only. Vectors for colors are a quarter, rounded.
+- **Block**: symbols that mean a run of zeros and a value, the end, or an escape
+  (run, value of 6 low bits, the rest). A value v is `v * step`, and a half
+  step further from 0; the step is `matrix * strength / 512`. The first
+  coefficient of a still block is relative to the still block before. The
+  slant transform is for columns first.
 
 ## Meetings: `*.EVE` in `SPSCENAR.LIB`
 

@@ -8,6 +8,7 @@ pub mod film;
 pub mod font;
 pub mod image;
 mod indeo3;
+mod indeo4;
 pub mod level;
 pub mod lighting;
 mod lzhuf;

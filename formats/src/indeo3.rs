@@ -552,14 +552,10 @@ impl Decoder {
     /// The pixels of the newest picture: red, green and blue.
     pub fn colors(&self) -> Vec<[u8; 3]> {
         let [bright, blue, red] = self.planes();
-        let value = |pixel: u8| i32::from(pixel) * 2;
         let color = |(i, &pixel): (usize, &u8)| {
             let [x, y] = [i % bright.1 / 4, i / bright.1 / 4];
-            let [blue, red] = [blue, red].map(|(plane, width)| value(plane[y * width + x]) - 128);
-            // Black is 16 and white 235, as on television; in 256ths.
-            let light = (value(pixel) - 16) * 298 + 128;
-            let mix = [light + 409 * red, light - 100 * blue - 208 * red, light + 516 * blue];
-            mix.map(|value| u8::try_from((value >> 8).max(0)).unwrap_or(u8::MAX))
+            let [blue, red] = [blue, red].map(|(plane, width)| plane[y * width + x]);
+            crate::film::color([pixel, blue, red].map(|value| value * 2))
         };
         bright.0.iter().enumerate().map(color).collect()
     }

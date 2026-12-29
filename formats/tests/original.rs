@@ -156,18 +156,13 @@ fn films() -> Result<()> {
             sound < pictures + 300 && pictures < sound + 1300,
             "{path:?}: {sound} and {pictures} ms"
         );
-        match film.decoder()? {
-            Some(mut decoder) => {
-                for i in 0..film.len() {
-                    decoder.decode(&film.picture(i)?).with_context(name)?;
-                }
-                count += 1;
-            }
-            None => assert_eq!(&film.codec, b"iv41", "{path:?}"),
+        let mut decoder = film.decoder()?;
+        for i in 0..film.len() {
+            decoder.decode(&film.picture(i)?).with_context(name)?;
         }
+        count += 1;
     }
-    // The introduction differs between languages.
-    assert!(matches!(count, 50 | 54), "{count} films");
+    assert_eq!(count, 54);
     Ok(())
 }
 

@@ -29,15 +29,13 @@ struct Reel {
 }
 
 impl Reel {
-    /// Nothing if this kind of film cannot be shown.
-    fn open(path: &Path) -> Result<Option<Self>> {
+    fn open(path: &Path) -> Result<Self> {
         let film = Film::open(BufReader::new(File::open(path)?))?;
         ensure!(film.width == SCREEN[0] && film.height <= SCREEN[1], "a film of unknown size");
-        // The English introduction has a codec that is not known.
-        let Some(decoder) = film.decoder()? else { return Ok(None) };
+        let decoder = film.decoder()?;
         let mut reel = Self { film, decoder, decoded: 0, colors: Vec::new(), seconds: 0.0 };
         reel.advance(0.0)?;
-        Ok(Some(reel))
+        Ok(reel)
     }
 
     /// Returns whether it goes on.
@@ -126,7 +124,7 @@ impl Projector {
     fn open(&mut self, name: &str) -> Result<()> {
         let folder = find_file(&self.folder, "MUSIC")?.context("no folder MUSIC")?;
         let path = find_file(&folder, name)?.context("not there")?;
-        let Some(mut reel) = Reel::open(&path)? else { return Ok(()) };
+        let mut reel = Reel::open(&path)?;
         let samples = reel.film.sound()?.into_iter();
         self.sound = Some(Sound {
             channels: reel.film.channels,

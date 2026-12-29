@@ -14,9 +14,7 @@ files of an original installation.
 5. **Closer to the original**: computers in the levels, menu, faces and
    voices in space, what robots say, star map, Russian texts (done); its
    pictures for the other displays, water.
-6. **Video**: films of landing, docking, taking off, death and the end (done);
-   the English introduction with `iv41` (Indeo 4) is left out, the Russian
-   one is shown.
+6. **Video**: all films of both editions, with decoders of our own (done).
 
 ## Known from the executables
 

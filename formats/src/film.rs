@@ -1,7 +1,7 @@
 //! Films: `MUSIC/*.NAV`, with a table of where the pictures and their sound are.
 
-use crate::{indeo3, runs};
-use anyhow::{Context, Result, ensure};
+use crate::{indeo3, indeo4, runs};
+use anyhow::{Context, Result, bail, ensure};
 use std::io::{Read, Seek, SeekFrom};
 
 const MAGIC: &[u8; 4] = b"Navi";
@@ -30,7 +30,8 @@ pub struct Film<R> {
 
 /// The picture that is seen, which the next one changes.
 pub enum Decoder {
-    Indeo(indeo3::Decoder),
+    Indeo3(indeo3::Decoder),
+    Indeo4(indeo4::Decoder),
     Runs(runs::Decoder),
 }
 
@@ -38,7 +39,8 @@ impl Decoder {
     /// Pictures have to come in their order.
     pub fn decode(&mut self, picture: &[u8]) -> Result<()> {
         match self {
-            Self::Indeo(decoder) => decoder.decode(picture),
+            Self::Indeo3(decoder) => decoder.decode(picture),
+            Self::Indeo4(decoder) => decoder.decode(picture),
             Self::Runs(decoder) => decoder.decode(picture),
         }
     }
@@ -46,10 +48,21 @@ impl Decoder {
     /// The pixels: red, green and blue.
     pub fn colors(&self) -> Vec<[u8; 3]> {
         match self {
-            Self::Indeo(decoder) => decoder.colors(),
+            Self::Indeo3(decoder) => decoder.colors(),
+            Self::Indeo4(decoder) => decoder.colors(),
             Self::Runs(decoder) => decoder.colors(),
         }
     }
+}
+
+/// Red, green and blue of a pixel from its brightness, blue and red. Black is
+/// 16 and white 235, as on television.
+pub(crate) fn color([light, blue, red]: [u8; 3]) -> [u8; 3] {
+    let [blue, red] = [blue, red].map(|value| i32::from(value) - 128);
+    // In 256ths.
+    let light = (i32::from(light) - 16) * 298 + 128;
+    let mix = [light + 409 * red, light - 100 * blue - 208 * red, light + 516 * blue];
+    mix.map(|value| u8::try_from((value >> 8).max(0)).unwrap_or(u8::MAX))
 }
 
 struct Part {
@@ -97,15 +110,13 @@ impl<R: Read + Seek> Film<R> {
         })
     }
 
-    /// Nothing if the codec is not known.
-    pub fn decoder(&self) -> Result<Option<Decoder>> {
+    pub fn decoder(&self) -> Result<Decoder> {
         let size = (self.width, self.height);
         Ok(match &self.codec {
-            b"iv32" => Some(Decoder::Indeo(indeo3::Decoder::new(size.0, size.1)?)),
-            b"mrle" => {
-                Some(Decoder::Runs(runs::Decoder::new(size.0, size.1, self.palette.clone())?))
-            }
-            _ => None,
+            b"iv32" => Decoder::Indeo3(indeo3::Decoder::new(size.0, size.1)?),
+            b"iv41" => Decoder::Indeo4(indeo4::Decoder::new(size.0, size.1)?),
+            b"mrle" => Decoder::Runs(runs::Decoder::new(size.0, size.1, self.palette.clone())?),
+            codec => bail!("the codec {} is unknown", codec.escape_ascii()),
         })
     }
 
@@ -171,7 +182,9 @@ mod tests {
         assert_eq!((film.picture(0)?, film.picture(1)?), (vec![7, 8, 9], vec![6]));
         assert_eq!(film.sound()?, [1, 2, -1]);
         assert!(film.picture(2).is_err());
-        assert!(film.decoder()?.is_some());
+        assert!(film.decoder().is_ok());
+        film.codec = *b"iv50";
+        assert!(film.decoder().is_err());
         Ok(())
     }
 

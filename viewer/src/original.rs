@@ -1,12 +1,13 @@
 //! Plays every level of an original installation without a window. Run with
 //! `PARKAN="path/to/Parkan" cargo test -- --ignored`.
 
+use crate::film::Projector;
 use crate::library::Library;
 use crate::render::{Camera, Frame, Point, dot, subtract};
 use crate::save::Save;
 use crate::scene::Scene;
 use crate::session::{Controls, Session};
-use crate::voyage::Voyage;
+use crate::voyage::{INTRODUCTION, Voyage};
 use crate::walk::{floor_below, obstacle};
 use anyhow::{Context, Result, ensure};
 use std::collections::HashSet;
@@ -769,6 +770,30 @@ fn films_are_shown_on_the_way() -> Result<()> {
     watch(&mut voyage, &mut session, "death")?;
     voyage.advance(&mut session, &none, 0.04)?;
     ensure!(!voyage.films.is_showing(), "death is shown twice");
+    Ok(())
+}
+
+/// All five films of the introduction, one after another.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_introduction_is_shown() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut films = Projector::new(&game);
+    films.show(INTRODUCTION.map(str::to_owned));
+    let mut frame = Frame::new(640, 480);
+    let (mut sounds, mut tenths) = (0, 0);
+    while films.is_showing() {
+        sounds += usize::from(films.take_sound().is_some());
+        if tenths % 200 == 100 {
+            films.draw(&mut frame);
+            picture(&format!("introduction-{tenths:04}"), &frame)?;
+        }
+        films.advance(0.1);
+        tenths += 1;
+        ensure!(tenths < 3000, "the introduction has no end");
+    }
+    ensure!(sounds == INTRODUCTION.len(), "only {sounds} films were shown");
+    ensure!(tenths > 1400, "the introduction ends after {tenths} tenths");
     Ok(())
 }
 
