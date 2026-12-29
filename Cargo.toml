@@ -1,5 +1,5 @@
 [workspace]
-members = ["formats", "launcher", "viewer"]
+members = ["formats", "launcher", "space", "viewer"]
 resolver = "3"
 
 [workspace.package]
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 parkan-formats = { path = "formats" }
+parkan-space = { path = "space" }
 png = "0.18"
 rodio = { version = "0.21", default-features = false, features = ["playback", "vorbis", "wav"] }
 serde = { version = "1", features = ["derive"] }

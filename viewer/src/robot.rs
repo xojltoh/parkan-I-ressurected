@@ -1,10 +1,11 @@
 //! Robots: they walk straight on, turn at obstacles, and shoot at the player
 //! if they are hostile. The rules and numbers are those of `WALK3D.DLL`.
 
-use crate::game::{Body, Random, unit};
+use crate::game::{Body, unit};
 use crate::render::{Camera, Point, subtract};
 use crate::scene::Scene;
 use crate::walk::{EYE_HEIGHT, Walker, floor_below, obstacle};
+use parkan_space::random::Random;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_PI_4, FRAC_PI_8};
 

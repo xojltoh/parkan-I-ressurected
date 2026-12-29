@@ -6,6 +6,7 @@ use crate::robot::{self, KINDS, Robot, SMALLEST};
 use crate::scene::{Scene, Sprite};
 use crate::walk::{EYE_HEIGHT, obstacle};
 use parkan_formats::image::Palette;
+use parkan_space::random::Random;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -242,7 +243,9 @@ impl Game {
             level.robots.iter().all(Robot::is_valid)
                 && level.items.iter().all(|item| item.kind < ITEM_KINDS)
         };
-        self.player.weapon < WEAPONS.len() && self.random.0 != 0 && self.levels.values().all(level)
+        self.player.weapon < WEAPONS.len()
+            && self.random.is_valid()
+            && self.levels.values().all(level)
     }
 
     /// Comes into a level, which is as it was left. Levels are told apart by
@@ -620,7 +623,7 @@ impl Population {
                 let place = places.swap_remove(random.below(places.len()));
                 let away = subtract(place, player);
                 if dot(away, away) > CLEARANCE * CLEARANCE {
-                    chosen.push((place, random.next()));
+                    chosen.push((place, random.number()));
                 }
             }
             chosen
@@ -684,31 +687,6 @@ fn item_name(kind: usize) -> &'static str {
 pub fn unit(vector: Point) -> Point {
     let length = dot(vector, vector).sqrt().max(f32::MIN_POSITIVE);
     vector.map(|value| value / length)
-}
-
-/// Marsaglia's xorshift; nothing here needs better chance. Never 0.
-#[derive(Clone, Deserialize, Serialize)]
-pub struct Random(u64);
-
-impl Random {
-    pub fn new(seed: u64) -> Self {
-        Self(seed | 1)
-    }
-
-    pub fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    pub fn below(&mut self, limit: usize) -> usize {
-        (self.next() % limit as u64) as usize
-    }
-
-    pub fn below_i32(&mut self, limit: u16) -> i32 {
-        (self.next() % u64::from(limit)) as i32
-    }
 }
 
 #[cfg(test)]

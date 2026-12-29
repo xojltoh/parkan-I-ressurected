@@ -47,6 +47,9 @@ pub struct System {
     pub planets: Range<usize>,
     /// Clans that live here.
     pub clans: Vec<u8>,
+    /// Of a kind of its own: 1 is the planet of the time machine.
+    pub special: u8,
+    pub pirates: u8,
     pub event: i32,
     /// The satellite with a base of pirates.
     pub pirate_base: Option<usize>,
@@ -68,12 +71,17 @@ pub struct Planet {
     pub system: usize,
     pub satellites: Range<usize>,
     pub guards: f32,
+    /// Who gives orders and information.
+    pub governor: u8,
+    /// Whose it is; 9 if empty.
     pub clan: u8,
     pub mine: u8,
     pub mine_robots: u8,
     pub plant: u8,
     pub plant_robots: u8,
     pub defenders: u8,
+    /// Whose robots are inside.
+    pub garrison: u8,
     /// The number of the item to be found here.
     pub item: Option<u8>,
 }
@@ -148,6 +156,8 @@ fn system(data: &[u8], at: usize, [_, planets, satellites]: [usize; 3]) -> Resul
         color: byte(data, at + 9)?,
         position: place(data, at + 12)?,
         planets: range(data, at + 0x18, planets).context("planets")?,
+        special: byte(data, at + 0x2c)?,
+        pirates: byte(data, at + 0x2e)?,
         clans: (0..clans).map(|i| byte(data, at + 0x24 + 4 * i)).collect::<Result<_>>()?,
         event: long(data, at + 0x38)?,
         pirate_base: optional(data, at + 0x3c, satellites).context("base of pirates")?,
@@ -168,12 +178,14 @@ fn planet(data: &[u8], at: usize, [systems, _, satellites]: [usize; 3]) -> Resul
         system: optional(data, at + 0x20, systems)?.context("no system")?,
         satellites: range(data, at + 0x24, satellites).context("satellites")?,
         guards: float(data, at + 0x2c)?,
+        governor: byte(data, at + 0x30)?,
         clan: byte(data, at + 0x32)?,
         mine: byte(data, at + 0x33)?,
         mine_robots: byte(data, at + 0x34)?,
         plant: byte(data, at + 0x35)?,
         plant_robots: byte(data, at + 0x36)?,
         defenders: byte(data, at + 0x37)?,
+        garrison: byte(data, at + 0x38)?,
         // Negative once somebody has taken it.
         item: u8::try_from(long(data, at + 0x3c)?).ok(),
     })

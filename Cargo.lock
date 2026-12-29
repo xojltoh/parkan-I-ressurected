@@ -1353,11 +1353,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "parkan-space"
+version = "0.1.0"
+dependencies = [
+ "parkan-formats",
+ "serde",
+]
+
+[[package]]
 name = "parkan-viewer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "parkan-formats",
+ "parkan-space",
  "png",
  "rodio",
  "serde",

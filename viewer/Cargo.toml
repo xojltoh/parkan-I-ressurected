@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 parkan-formats.workspace = true
+parkan-space.workspace = true
 png.workspace = true
 rodio.workspace = true
 serde.workspace = true
