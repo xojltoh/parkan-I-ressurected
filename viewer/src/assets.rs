@@ -186,6 +186,7 @@ impl Shape {
             texture: *texture,
             texel_density: *texel_density,
             slide: None,
+            lamplight: Vec::new(),
         };
         self.triangles.iter().map(surface).collect()
     }

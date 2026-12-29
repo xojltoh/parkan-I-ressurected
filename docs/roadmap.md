@@ -11,7 +11,7 @@ files of an original installation.
    how robots feel about the player at first, and the goal, to clear a
    station, are inventions; the original gets them from the space game.
 4. **Indoor game as in the original** (`WALK3D.DLL`): computers and buttons,
-   inventory, cargo, dialogue, lighting (`LGT`), water.
+   inventory, cargo, dialogue, water. Lighting is done; lamps can be shot.
 5. **Video**: `NAV` (Indeo 3 and 4).
 6. **Space game** (`PARKAN.EXE`): star map, flight, trade, missions, and the
    original menus and saves. By far the largest part.

@@ -154,7 +154,9 @@ impl Session {
         let zone = self.station.as_ref().map_or(0, |station| station.zone);
         let level = format!("{zone} {}", self.level_name());
         let eye = self.camera.position;
-        self.game.enter(&level, &self.scene, eye, &mut self.assets, &self.library.palette)
+        self.game.enter(&level, &self.scene, eye, &mut self.assets, &self.library.palette)?;
+        self.scene.break_lamps(self.game.broken_lamps());
+        Ok(())
     }
 
     pub fn save(&self, folder: &Path) -> Result<()> {
@@ -213,6 +215,7 @@ impl Session {
         }
         let orders = Orders { fire: controls.fire };
         self.game.update(&self.scene, &self.camera, self.feet(), orders, seconds);
+        self.scene.break_lamps(self.game.broken_lamps());
         self.pass_gate()
     }
 

@@ -54,7 +54,7 @@ lists, each a u16 count followed by its records, packed:
   | 56 | u16 | kind: 0 plain, others doors, screens, lifts... |
   | 58, 59 | i8 | rooms on both sides, or -1 |
   | 60 | 6 or 20 bytes | behavior, see below |
-  | 66 or 80 | 4 times 3 f32 | corner light; only the first number is used |
+  | 66 or 80 | 4 times 3 f32 | corner light, only the first number; `LGT` is better |
 
   Walls have the number of their door at 60, or -1. Kind 1 is a single door, 2
   half of a double one, 5 their other sides, 50 and up a gate to another
@@ -94,6 +94,31 @@ follows is a comment. A level alone may be part of several worlds.
 With runs, a u32 offset for each row follows. A row is a series of u16 pixels
 to skip, u16 pixels to draw and their colors, ended by a u16 `0xffff`.
 Some `NGB` files are `Texm` textures (0 is transparent) or bitmaps instead.
+
+## Lighting: `LGT` in `BIN.LIB`
+
+One per level. Numbers are u32 unless noted; offsets count from the start of
+the file, vertices are 70 times those of the level.
+
+| Where | What |
+| --- | --- |
+| 0 | `LITE`, 2 |
+| last 24 bytes | offsets of light indices, polygons, colors, vertices; numbers of floors and of walls |
+| colors | blue, green, red, 0 as bytes; always gray |
+| light indices | u16, colors |
+| vertices | 4 f32, the last is 0 |
+| polygons | an offset for each wall, then each floor; that of the vertices if there is no record |
+
+Record of a polygon: number of triangles, number of light groups, plane (4
+f32), a bit for each group. The polygon itself (16 bytes) follows if there is
+more than one triangle, then the triangles: three u16 vertices, a u16 that
+tells which edges are inside, three u16 positions in the light indices, u16.
+From such a position on, each group of the polygon has one index.
+
+Light is the sum of all groups that are on. Group number *i* is the *i*-th
+lamp among the objects of the level (300 to 304); further groups are always on.
+`LIGHT32.DLL` adds shots, (0.1 + weapon / 2) * 68000 / distance squared in
+units of the level, and turns light *x* above 1 into 2 - e^(1 - x).
 
 ## Script: `PARKAN.SCT` in `TOOLS.LIB`
 
@@ -135,7 +160,6 @@ Color 0 is the shadow.
 
 ## Not decoded yet
 
-- `LGT` (`LITE`): lighting, one per level in `BIN.LIB`.
 - `EVE`, `ROB`: commented text, space events and dialogue.
 - `*.NAV`: video with Indeo 3 and 4 (`IV32`, `IV41`).
 - `*.DBN`: star map. `*.FAD`, `*.ALF`: probably shading and blending tables.

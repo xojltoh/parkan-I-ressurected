@@ -1,7 +1,7 @@
 //! The indoor game: robots, weapons, items and the player's health.
 
 use crate::assets::{Assets, ITEM_KINDS};
-use crate::render::{Actors, Camera, Point, dot, subtract};
+use crate::render::{Actors, Camera, Light, Point, dot, subtract};
 use crate::robot::{self, KINDS, Robot, SMALLEST};
 use crate::scene::{Scene, Sprite};
 use crate::walk::{EYE_HEIGHT, obstacle};
@@ -19,6 +19,8 @@ const RECHARGE: f32 = 12.0;
 /// The unit of time in which the game counts speeds and pauses; a guess.
 const TICK: f32 = 1.0 / 12.0;
 const SHOT_LIFE: f32 = 6.0;
+/// From `WALK3D.DLL` and `LIGHT32.DLL`, in the units of levels.
+const SHOT_LIGHT: f32 = 68_000.0;
 /// Shots start below the eye.
 const MUZZLE: f32 = 30.0;
 const REACH: f32 = 80.0;
@@ -143,6 +145,7 @@ pub struct Player {
 struct Population {
     robots: Vec<Robot>,
     items: Vec<Item>,
+    broken_lamps: Vec<usize>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -166,6 +169,14 @@ struct Effect {
     prototype: usize,
     position: Point,
     age: f32,
+}
+
+/// Whom or what a shot hits.
+#[derive(Clone, Copy)]
+enum Victim {
+    Robot(usize),
+    Player,
+    Lamp(usize),
 }
 
 /// What the player wants to do.
@@ -276,6 +287,10 @@ impl Game {
     pub fn robot_places(&self) -> Vec<Point> {
         let level = self.levels.get(&self.level);
         level.into_iter().flat_map(working).map(|robot| robot.body().feet).collect()
+    }
+
+    pub fn broken_lamps(&self) -> &[usize] {
+        self.levels.get(&self.level).map_or(&[], |level| &level.broken_lamps)
     }
 
     pub fn choose_weapon(&mut self, weapon: usize) {
@@ -393,10 +408,14 @@ impl Game {
             let victim = if shot.by_player {
                 let hits = robots.iter().enumerate().filter(|(_, robot)| !robot.is_broken());
                 let hits = hits.filter_map(|(i, robot)| Some((robot.body().hit(from, to)?, i)));
-                hits.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(part, i)| (part, Some(i)))
+                hits.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(part, i)| (part, Victim::Robot(i)))
             } else {
-                player.hit(from, to).map(|part| (part, None))
+                player.hit(from, to).map(|part| (part, Victim::Player))
             };
+            let lamps = scene.lamps.iter().enumerate().filter(|(_, lamp)| !lamp.broken);
+            let lamps =
+                lamps.filter_map(|(i, lamp)| Some((lamp.body().hit(from, to)?, Victim::Lamp(i))));
+            let victim = lamps.chain(victim).min_by(|a, b| a.0.total_cmp(&b.0));
             let victim = victim.filter(|(part, _)| wall.is_none_or(|wall| *part < wall));
             let Some(part) = victim.map(|(part, _)| part).or(wall) else {
                 return shot.age < SHOT_LIFE;
@@ -406,8 +425,9 @@ impl Game {
             let position = std::array::from_fn(|i| from[i] + shot.direction[i] * part);
             self.explode(shot.weapon, position);
             match victim {
-                Some((_, Some(robot))) => self.damage_robot(robot, shot.weapon, player.feet),
-                Some((_, None)) => self.damage_player(WEAPONS[shot.weapon].damage),
+                Some((_, Victim::Robot(i))) => self.damage_robot(i, shot.weapon, player.feet),
+                Some((_, Victim::Player)) => self.damage_player(WEAPONS[shot.weapon].damage),
+                Some((_, Victim::Lamp(i))) => self.population().broken_lamps.push(i),
                 None => {}
             }
             false
@@ -506,7 +526,15 @@ impl Game {
         for shot in &self.shots {
             actors.surfaces.extend(assets.projectile(shot.weapon, shot.position, shot.direction));
         }
+        actors.lights = self.lights().collect();
         actors
+    }
+
+    fn lights(&self) -> impl Iterator<Item = Light> {
+        self.shots.iter().map(|shot| Light {
+            position: shot.position,
+            strength: SHOT_LIGHT * (0.1 + 0.5 * shot.weapon as f32),
+        })
     }
 }
 
@@ -576,7 +604,7 @@ impl Population {
         let items = items
             .into_iter()
             .map(|(position, random)| Item { kind: FOUND[pick(random, FOUND.len())], position });
-        Self { robots: robots.collect(), items: items.collect() }
+        Self { robots: robots.collect(), items: items.collect(), broken_lamps: Vec::new() }
     }
 }
 
@@ -652,6 +680,7 @@ impl Random {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::Lamp;
     use crate::walk::Solid;
 
     /// A floor, and a wall across at 600 if wanted.
@@ -671,7 +700,7 @@ mod tests {
 
     fn game(robots: Vec<Robot>, items: Vec<Item>) -> Game {
         let mut game = Game::new(5, 2);
-        game.levels.insert(String::new(), Population { robots, items });
+        game.levels.insert(String::new(), Population { robots, items, ..Population::default() });
         game
     }
 
@@ -702,6 +731,28 @@ mod tests {
         assert_eq!(seen.robot_places().len(), 0);
         play(&mut seen, &scene(false), Orders::default(), 8.0);
         assert!(seen.levels[""].robots.is_empty(), "removed after a while");
+    }
+
+    #[test]
+    fn shots_put_out_lamps() {
+        let mut scene = scene(false);
+        let sprite = Sprite {
+            center: [500.0, 0.0, EYE_HEIGHT],
+            size: 64.0,
+            frames: vec![],
+            glow: true,
+            mirrored: false,
+        };
+        scene.lamps = vec![Lamp { sprite, broken: false }];
+        let mut game = game(Vec::new(), Vec::new());
+        play(&mut game, &scene, FIRE, 0.1);
+        assert!(game.lights().next().is_some(), "shots shine");
+        for _ in 0..60 {
+            play(&mut game, &scene, FIRE, 0.1);
+            scene.break_lamps(game.broken_lamps());
+        }
+        assert_eq!(game.broken_lamps(), [0], "only once");
+        assert!(scene.lamps[0].broken);
     }
 
     #[test]

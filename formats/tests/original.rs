@@ -6,6 +6,7 @@ use parkan_formats::archive::Archive;
 use parkan_formats::font::Font;
 use parkan_formats::image::{is_texture, parse_texture};
 use parkan_formats::level::Level;
+use parkan_formats::lighting::Lighting;
 use parkan_formats::model::Model;
 use parkan_formats::script::Script;
 use parkan_formats::sprite::{Sprite, is_sprite};
@@ -37,6 +38,22 @@ fn levels_worlds_models_and_fonts() -> Result<()> {
     assert_eq!(all("WLD.LIB", ".WLD", World::parse)?, 48);
     assert_eq!(all("OBJ3D.LIB", ".3D", Model::parse)?, 37);
     assert_eq!(all("TOOLS.LIB", ".NFT", Font::parse)?, 4);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs an original installation"]
+fn lighting_belongs_to_the_levels() -> Result<()> {
+    let levels = archive("BIN.LIB")?;
+    for entry in levels.entries() {
+        let Some(name) = entry.name.strip_suffix(".LGT") else { continue };
+        let lighting = Lighting::parse(&levels.read(entry)?).with_context(|| entry.name.clone())?;
+        let level = levels.find(&format!("{name}.BIN")).with_context(|| format!("no {name}"))?;
+        let level = Level::parse(&levels.read(level)?)?;
+        ensure!(level.polygons().count() == lighting.polygons.len(), "{name} has other polygons");
+        let dark = lighting.polygons.iter().filter(|triangles| triangles.is_empty()).count();
+        ensure!(dark <= 1, "{name} has {dark} polygons without light");
+    }
     Ok(())
 }
 

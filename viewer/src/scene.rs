@@ -1,5 +1,6 @@
 //! A level prepared for rendering.
 
+use crate::game::Body;
 use crate::movers::{self, Mover, Slide};
 use crate::render::{Camera, Point, cross, dot, subtract};
 use crate::walk::{EYE_HEIGHT, Solid, floor_below};
@@ -21,6 +22,7 @@ pub struct Scene {
     pub surfaces: Vec<Surface>,
     pub textures: Vec<Texture>,
     pub sprites: Vec<Sprite>,
+    pub lamps: Vec<Lamp>,
     pub movers: Vec<Mover>,
     pub solids: Vec<Solid>,
     pub gates: Vec<Gate>,
@@ -47,6 +49,12 @@ pub struct Gate {
     half_width: f32,
 }
 
+/// A floating light. It goes out when it is shot.
+pub struct Lamp {
+    pub sprite: Sprite,
+    pub broken: bool,
+}
+
 /// A square picture that always faces the camera.
 pub struct Sprite {
     pub center: Point,
@@ -63,12 +71,22 @@ pub struct Surface {
     /// Texels per unit of length.
     pub texel_density: f32,
     pub slide: Option<Slide>,
+    /// Which part of the light of a corner is from which lamp.
+    pub lamplight: Vec<Lamplight>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lamplight {
+    pub corner: usize,
+    pub lamp: usize,
+    pub light: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
+    /// 1 is full light; more is possible.
     pub light: f32,
 }
 
@@ -121,7 +139,29 @@ impl Texture {
     }
 }
 
+impl Lamp {
+    pub fn body(&self) -> Body {
+        let Sprite { center: [x, y, z], size, .. } = self.sprite;
+        Body { feet: [x, y, z - size / 2.0], radius: size * 0.4, height: size }
+    }
+}
+
 impl Scene {
+    /// Puts out lamps, and the light they gave.
+    pub fn break_lamps(&mut self, lamps: &[usize]) {
+        for &number in lamps {
+            let Some(lamp) = self.lamps.get_mut(number).filter(|lamp| !lamp.broken) else {
+                continue;
+            };
+            lamp.broken = true;
+            for surface in &mut self.surfaces {
+                for part in surface.lamplight.iter().filter(|part| part.lamp == number) {
+                    surface.corners[part.corner].light -= part.light;
+                }
+            }
+        }
+    }
+
     /// How far something is now from its place in the level file.
     pub fn offset(&self, slide: Option<Slide>) -> Point {
         slide.map_or([0.0; 3], |slide| {

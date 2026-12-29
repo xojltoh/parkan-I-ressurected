@@ -6,6 +6,7 @@ pub mod archive;
 pub mod font;
 pub mod image;
 pub mod level;
+pub mod lighting;
 mod lzhuf;
 mod lzss;
 pub mod model;

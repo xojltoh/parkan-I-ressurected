@@ -1,15 +1,17 @@
 //! The game's archives, and levels loaded from them.
 
+use crate::light;
 use crate::movers;
 use crate::render::Camera;
 use crate::scene::{
-    Gate, Scene, Sprite, Surface, Texture, Vertex, WAYPOINTS, start, texel_density,
+    Gate, Lamp, Scene, Sprite, Surface, Texture, Vertex, WAYPOINTS, start, texel_density,
 };
 use crate::walk::{EYE_HEIGHT, Solid};
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
 use parkan_formats::image::Palette;
-use parkan_formats::level::Level;
+use parkan_formats::level::{Level, Object};
+use parkan_formats::lighting::Lighting;
 use parkan_formats::world::World;
 use std::collections::HashMap;
 use std::fs;
@@ -18,19 +20,19 @@ use std::path::{Path, PathBuf};
 
 const ROBOTS: i16 = 1002;
 /// The first is `BS1.WAV`.
-const NOISES: std::ops::RangeInclusive<i16> = 400..=444;
+const NOISES: RangeInclusive<i16> = 400..=444;
 
 /// What `TOOLS.LIB/PARKAN.SCT` and `WALK3D.DLL` say about objects that are
 /// always there: kinds, size, pictures in `SYS.LIB`.
-const SPRITES: [(RangeInclusive<i16>, f32, &[&str]); 6] = [
+const SPRITES: [(RangeInclusive<i16>, f32, &[&str]); 4] = [
     (30..=30, 256.0, &["TREE00.NGB"]),
     (31..=31, 256.0, &["TREE10.NGB"]),
     (32..=32, 256.0, &["TREE20.NGB"]),
     (33..=33, 256.0, &["TREE30.NGB"]),
-    (300..=304, 64.0, LUSTRE),
-    (350..=350, 64.0, LUSTRE),
 ];
-const LUSTRE: &[&str] = &["LUSTRE1.NGB", "LUSTRE2.NGB", "LUSTRE3.NGB", "LUSTRE4.NGB"];
+const LAMPS: RangeInclusive<i16> = 300..=304;
+const LAMP_SIZE: f32 = 64.0;
+const LAMP_PICTURES: [&str; 4] = ["LUSTRE1.NGB", "LUSTRE2.NGB", "LUSTRE3.NGB", "LUSTRE4.NGB"];
 
 /// The game's archives needed to show levels.
 pub struct Library {
@@ -65,7 +67,12 @@ impl Library {
         let file = format!("{name}.BIN");
         let entry = self.levels.find(&file).with_context(|| format!("no level {name}"))?;
         let level = Level::parse(&self.levels.read(entry)?).with_context(|| file)?;
-        let scene = self.build(&level)?;
+        let file = format!("{name}.LGT");
+        let lighting = match self.levels.find(&file) {
+            Some(entry) => Lighting::parse(&self.levels.read(entry)?).with_context(|| file)?,
+            None => Lighting::default(),
+        };
+        let scene = self.build(&level, &lighting)?;
         let camera = start(&level, &scene);
         Ok((scene, camera))
     }
@@ -89,9 +96,10 @@ impl Library {
         Ok(None)
     }
 
-    fn build(&self, level: &Level) -> Result<Scene> {
+    fn build(&self, level: &Level, lighting: &Lighting) -> Result<Scene> {
         let mut known = HashMap::new();
         let (movers, slides) = movers::find(level);
+        let lamps = level.objects.iter().filter(|object| LAMPS.contains(&object.kind)).count();
         let mut scene = Scene { movers, ..Scene::default() };
         for (i, polygon) in level.polygons().enumerate() {
             let name = polygon.texture.as_str();
@@ -115,31 +123,16 @@ impl Library {
             if let Some(number) = polygon.gate {
                 scene.gates.push(Gate::new(number, [a, b, c, d]));
             }
-            scene.surfaces.push(Surface { corners, texture, texel_density, slide });
+            let surface = Surface { corners, texture, texel_density, slide, lamplight: Vec::new() };
+            let triangles = lighting.polygons.get(i).map_or(&[][..], Vec::as_slice);
+            scene.surfaces.extend(light::apply(surface, triangles, lamps));
         }
         for (kinds, size, names) in SPRITES {
-            let objects: Vec<_> =
-                level.objects.iter().filter(|object| kinds.contains(&object.kind)).collect();
-            if objects.is_empty() {
-                continue;
-            }
-            let first = scene.textures.len();
-            for name in names {
-                scene.textures.push(self.texture(&self.system, name, Some(0))?);
-            }
-            let frames: Vec<_> = (first..scene.textures.len()).collect();
-            scene.sprites.extend(objects.iter().map(|object| {
-                let [x, y, z] = object.position;
-                let center = [x, y, z + size / 2.0];
-                Sprite {
-                    center,
-                    size,
-                    frames: frames.clone(),
-                    glow: names == LUSTRE,
-                    mirrored: false,
-                }
-            }));
+            scene.sprites.extend(self.sprites(level, &kinds, size, names, &mut scene.textures)?);
         }
+        let lamps = self.sprites(level, &LAMPS, LAMP_SIZE, &LAMP_PICTURES, &mut scene.textures)?;
+        let lamp = |sprite| Lamp { sprite: Sprite { glow: true, ..sprite }, broken: false };
+        scene.lamps = lamps.into_iter().map(lamp).collect();
         for object in &level.objects {
             if NOISES.contains(&object.kind) {
                 let number = usize::try_from(object.kind - NOISES.start() + 1)?;
@@ -154,6 +147,34 @@ impl Library {
             }
         }
         Ok(scene)
+    }
+
+    /// Pictures of the objects of some kinds, in the order of the objects.
+    fn sprites(
+        &self,
+        level: &Level,
+        kinds: &RangeInclusive<i16>,
+        size: f32,
+        names: &[&str],
+        textures: &mut Vec<Texture>,
+    ) -> Result<Vec<Sprite>> {
+        let objects = level.objects.iter().filter(|object| kinds.contains(&object.kind));
+        let mut objects = objects.peekable();
+        let first = textures.len();
+        if objects.peek().is_some() {
+            for name in names {
+                textures.push(self.texture(&self.system, name, Some(0))?);
+            }
+        }
+        let frames: Vec<_> = (first..textures.len()).collect();
+        let sprite = |&Object { position: [x, y, z], .. }: &Object| Sprite {
+            center: [x, y, z + size / 2.0],
+            size,
+            frames: frames.clone(),
+            glow: false,
+            mirrored: false,
+        };
+        Ok(objects.map(sprite).collect())
     }
 
     fn texture(&self, archive: &Archive, name: &str, transparent: Option<u8>) -> Result<Texture> {

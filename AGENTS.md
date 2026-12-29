@@ -27,7 +27,7 @@ also run the tests that need an original installation:
 - `window.rs` window, keys, sound; `session.rs` the game being played, without
   a window; `save.rs` the file
 - `library.rs` archives and loading levels; `scene.rs` a level ready to draw;
-  `render.rs` drawing
+  `light.rs` light on walls and floors; `render.rs` drawing
 - `walk.rs` collision; `movers.rs` doors and lifts
 - `game.rs` weapons, items, health; `robot.rs` behavior of robots
 - `assets.rs` pictures and models of what moves; `hud.rs`, `sound.rs`

@@ -48,6 +48,15 @@ pub struct Actors<'a> {
     pub textures: &'a [Texture],
     pub sprites: Vec<Sprite>,
     pub surfaces: Vec<Surface>,
+    pub lights: Vec<Light>,
+}
+
+/// A light that moves, such as that of a shot.
+#[derive(Clone, Copy)]
+pub struct Light {
+    pub position: Point,
+    /// The square of the distance at which it gives full light.
+    pub strength: f32,
 }
 
 /// A corner in camera space: to the right, down, and ahead.
@@ -89,10 +98,11 @@ impl Frame {
         let mut view = View::new(camera, self.width, self.height);
         for surface in &scene.surfaces {
             let offset = scene.offset(surface.slide);
-            let corners = surface.corners.iter().map(|corner| Vertex {
-                position: std::array::from_fn(|i| corner.position[i] + offset[i]),
-                light: corner.light.max(min_light),
-                ..*corner
+            let corners = surface.corners.iter().map(|corner| {
+                let position = std::array::from_fn(|i| corner.position[i] + offset[i]);
+                let near = actors.lights.iter().map(|light| light.at(position)).sum::<f32>();
+                let light = soften(corner.light + near).max(min_light);
+                Vertex { position, light, ..*corner }
             });
             let texture = &scene.textures[surface.texture];
             view.polygon(corners, texture, surface.texel_density, false);
@@ -102,7 +112,9 @@ impl Frame {
             let corners = surface.corners.iter().copied();
             view.polygon(corners, texture, surface.texel_density, false);
         }
-        let sprites = scene.sprites.iter().map(|sprite| (sprite, scene.textures.as_slice()));
+        let lamps = scene.lamps.iter().filter(|lamp| !lamp.broken).map(|lamp| &lamp.sprite);
+        let sprites =
+            scene.sprites.iter().chain(lamps).map(|sprite| (sprite, scene.textures.as_slice()));
         let sprites = sprites.chain(actors.sprites.iter().map(|sprite| (sprite, actors.textures)));
         // Glowing ones last, as they do not hide what is behind them.
         let (glowing, solid): (Vec<_>, Vec<_>) = sprites.partition(|(sprite, _)| sprite.glow);
@@ -128,6 +140,13 @@ impl Frame {
     }
 }
 
+impl Light {
+    fn at(&self, place: Point) -> f32 {
+        let away = subtract(place, self.position);
+        self.strength / dot(away, away).max(1.0)
+    }
+}
+
 /// Turns polygons into triangles on the screen.
 struct View<'a> {
     position: Point,
@@ -137,6 +156,8 @@ struct View<'a> {
     height: f32,
     focal: f32,
     triangles: Vec<Triangle<'a>>,
+    /// The corners of the current polygon, to use the memory again.
+    seen: Vec<Seen>,
 }
 
 struct Triangle<'a> {
@@ -158,6 +179,7 @@ impl<'a> View<'a> {
             // A vertical field of view of 74 degrees, like 90 across at 4:3.
             focal: height as f32 * 0.5 / 0.75,
             triangles: Vec::new(),
+            seen: Vec::new(),
         }
     }
 
@@ -191,7 +213,12 @@ impl<'a> View<'a> {
                 light: corner.light,
             }
         });
-        let polygon = clip(&points.collect::<Vec<_>>());
+        self.seen.clear();
+        self.seen.extend(points);
+        if self.is_outside(&self.seen) {
+            return;
+        }
+        let polygon = clip(&self.seen);
         let projected: Vec<_> = polygon.iter().map(|point| self.project(point)).collect();
         let Some((first, rest)) = projected.split_first() else { return };
         let density = texel_density / self.focal;
@@ -201,6 +228,20 @@ impl<'a> View<'a> {
             density,
             glow,
         }));
+    }
+
+    /// Whether all corners are behind the camera or beyond the same edge of
+    /// the screen.
+    fn is_outside(&self, corners: &[Seen]) -> bool {
+        let [across, along] = [self.width, self.height].map(|size| size * 0.5 / self.focal);
+        let beyond = |test: fn([f32; 3], [f32; 2]) -> bool| {
+            corners.iter().all(|corner| test(corner.position, [across, along]))
+        };
+        beyond(|[_, _, ahead], _| ahead < NEAR)
+            || beyond(|[right, _, ahead], [across, _]| right > ahead * across)
+            || beyond(|[right, _, ahead], [across, _]| -right > ahead * across)
+            || beyond(|[_, down, ahead], [_, along]| down > ahead * along)
+            || beyond(|[_, down, ahead], [_, along]| -down > ahead * along)
     }
 
     fn project(&self, point: &Seen) -> Projected {
@@ -302,7 +343,14 @@ fn edge(a: &Projected, b: &Projected, x: f32, y: f32) -> f32 {
 }
 
 fn shade(color: [u8; 3], light: f32) -> u32 {
-    color.iter().fold(0, |pixel, &channel| pixel << 8 | (f32::from(channel) * light) as u32)
+    let channel = |channel: u8| (f32::from(channel) * light).min(255.0) as u32;
+    color.iter().fold(0, |pixel, &color| pixel << 8 | channel(color))
+}
+
+/// More than full light grows ever slower, up to twice as much, as in
+/// `LIGHT32.DLL`.
+fn soften(light: f32) -> f32 {
+    if light > 1.0 { 2.0 - (1.0 - light).exp() } else { light }
 }
 
 /// Adds two colors, each channel up to its limit.
@@ -361,6 +409,7 @@ mod tests {
             texture,
             texel_density: 1.0,
             slide: None,
+            lamplight: Vec::new(),
         }
     }
 
