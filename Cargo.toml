@@ -31,8 +31,11 @@ module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 must_use_candidate = "allow"
 
-# Rendering in software needs it.
+# Rendering in software and unpacking need it.
 [profile.dev.package.parkan-viewer]
+opt-level = 3
+
+[profile.dev.package.parkan-formats]
 opt-level = 3
 
 # Hashing half a gigabyte of game files is painfully slow without this.

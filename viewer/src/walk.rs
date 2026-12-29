@@ -21,7 +21,39 @@ const EYE_SPEED: f32 = 14.0;
 /// A triangle that cannot be walked through.
 pub struct Solid {
     pub corners: [Point; 3],
-    pub slide: Option<Slide>,
+    slide: Option<Slide>,
+    bounds: Bounds,
+}
+
+/// The lowest and the highest corner of a box.
+#[derive(Clone, Copy)]
+struct Bounds([Point; 2]);
+
+impl Bounds {
+    /// Around some points, and a little larger, as neighbors may have gaps.
+    fn around(points: &[Point]) -> Self {
+        let bound = |pick: fn(f32, f32) -> f32, margin: f32| {
+            std::array::from_fn(|i| {
+                points.iter().map(|point| point[i]).reduce(pick).unwrap_or(0.0) + margin
+            })
+        };
+        Self([bound(f32::min, -1.0), bound(f32::max, 1.0)])
+    }
+
+    fn moved(self, offset: Point) -> Self {
+        Self(self.0.map(|corner| std::array::from_fn(|i| corner[i] + offset[i])))
+    }
+
+    fn touches(&self, Self([low, high]): &Self) -> bool {
+        let Self([own_low, own_high]) = self;
+        (0..3).all(|i| own_low[i] <= high[i] && low[i] <= own_high[i])
+    }
+}
+
+impl Solid {
+    pub fn new(corners: [Point; 3], slide: Option<Slide>) -> Self {
+        Self { corners, slide, bounds: Bounds::around(&corners) }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -107,7 +139,13 @@ impl Walker {
         // Several rounds, as leaving one wall of a corner may enter the other.
         for _ in 0..4 {
             let mut touched = false;
-            for solid in solids(scene) {
+            let [x, y] = place;
+            let [low, high] = [heights[0], heights[2]].map(|height| self.feet + height);
+            let reach = Bounds::around(&[
+                [x - RADIUS, y - RADIUS, low - RADIUS],
+                [x + RADIUS, y + RADIUS, high + RADIUS],
+            ]);
+            for solid in solids(scene, reach) {
                 for height in heights {
                     let center = [place[0], place[1], self.feet + height];
                     let away = subtract(center, nearest(center, &solid));
@@ -128,27 +166,36 @@ impl Walker {
     }
 }
 
-fn solids(scene: &Scene) -> impl Iterator<Item = [Point; 3]> {
-    scene.solids.iter().map(|solid| {
+/// The triangles that may be in a box, where they are now.
+fn solids(scene: &Scene, reach: Bounds) -> impl Iterator<Item = [Point; 3]> {
+    scene.solids.iter().filter_map(move |solid| {
+        if solid.slide.is_none() {
+            return reach.touches(&solid.bounds).then_some(solid.corners);
+        }
         let offset = scene.offset(solid.slide);
-        solid.corners.map(|corner| std::array::from_fn(|i| corner[i] + offset[i]))
+        reach
+            .touches(&solid.bounds.moved(offset))
+            .then(|| solid.corners.map(|corner| std::array::from_fn(|i| corner[i] + offset[i])))
     })
 }
 
 /// How much of the way from one point to another is free, if not all of it.
 pub fn obstacle(scene: &Scene, from: Point, to: Point) -> Option<f32> {
     let way = subtract(to, from);
-    let hits = solids(scene).filter_map(|solid| hit(&solid, from, way));
+    let hits =
+        solids(scene, Bounds::around(&[from, to])).filter_map(|solid| hit(&solid, from, way));
     hits.map(|(part, _)| part).filter(|&part| part <= 1.0).min_by(f32::total_cmp)
 }
 
 pub fn floor_below(scene: &Scene, from: Point) -> Option<f32> {
-    let heights = solids(scene).filter_map(|solid| height_at(&solid, from, 1.0));
+    let below = Bounds::around(&[from, [from[0], from[1], f32::NEG_INFINITY]]);
+    let heights = solids(scene, below).filter_map(|solid| height_at(&solid, from, 1.0));
     heights.filter(|&height| height <= from[2]).max_by(f32::total_cmp)
 }
 
 fn ceiling_above(scene: &Scene, from: Point) -> Option<f32> {
-    let heights = solids(scene).filter_map(|solid| height_at(&solid, from, -1.0));
+    let above = Bounds::around(&[from, [from[0], from[1], f32::INFINITY]]);
+    let heights = solids(scene, above).filter_map(|solid| height_at(&solid, from, -1.0));
     heights.filter(|&height| height >= from[2]).min_by(f32::total_cmp)
 }
 
@@ -192,7 +239,7 @@ mod tests {
     use crate::movers::Mover;
 
     fn quad([a, b, c, d]: [Point; 4], slide: Option<Slide>) -> [Solid; 2] {
-        [[a, b, c], [a, c, d]].map(|corners| Solid { corners, slide })
+        [[a, b, c], [a, c, d]].map(|corners| Solid::new(corners, slide))
     }
 
     fn floor(x0: f32, x1: f32, z: f32) -> [Solid; 2] {
@@ -278,7 +325,7 @@ mod tests {
     fn lifts_carry_the_player() {
         let mut scene = Scene::default();
         let slide = Slide { mover: 0, start: [0.0; 3], distance: [0.0, 0.0, 400.0] };
-        scene.solids = floor(-100.0, 100.0, 0.0).map(|s| Solid { slide: Some(slide), ..s }).into();
+        scene.solids = floor(-100.0, 100.0, 0.0).map(|s| Solid::new(s.corners, Some(slide))).into();
         scene.movers.push(Mover::door([0.0; 3]));
         let (mut walker, mut camera) = standing();
         for i in 1..=100_u8 {

@@ -99,22 +99,19 @@ impl Hud {
     }
 
     fn sprite(&self, frame: &mut Frame, sprite: &Sprite) {
-        let origin = [sprite.left, sprite.top].map(|side| usize::try_from(side).unwrap_or(0));
-        let [xs, ys] = [0, 1].map(|axis| {
-            let size = [sprite.width, sprite.height][axis];
-            let full = [frame.width, frame.height][axis];
-            scaled(origin[axis], full, axis).start..scaled(origin[axis] + size - 1, full, axis).end
-        });
-        for y in ys {
-            let row = (y * SCREEN[1] / frame.height).saturating_sub(origin[1]);
-            for x in xs.clone() {
-                let column = (x * SCREEN[0] / frame.width).saturating_sub(origin[0]);
-                if row < sprite.height
-                    && column < sprite.width
-                    && let Some(index) = sprite.pixels[row * sprite.width + column]
-                {
-                    let [r, g, b] = self.palette.color(index);
-                    frame.pixels[y * frame.width + x] = u32::from_be_bytes([0, r, g, b]);
+        let [left, top] = [sprite.left, sprite.top].map(|side| usize::try_from(side).unwrap_or(0));
+        let width = frame.width;
+        // Where the pixels of a row belong, which is the same for all rows.
+        let columns: Vec<_> = (0..sprite.width).map(|x| scaled(left + x, width, 0)).collect();
+        for (y, pixels) in sprite.pixels.chunks_exact(sprite.width).enumerate() {
+            let rows = scaled(top + y, frame.height, 1);
+            for (pixel, column) in pixels.iter().zip(&columns) {
+                if let Some(index) = pixel {
+                    let [r, g, b] = self.palette.color(*index);
+                    let color = u32::from_be_bytes([0, r, g, b]);
+                    for y in rows.clone() {
+                        frame.pixels[y * width..][column.clone()].fill(color);
+                    }
                 }
             }
         }

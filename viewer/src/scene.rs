@@ -275,7 +275,7 @@ mod tests {
     fn gates_lead_out_and_in() {
         let mut scene = Scene::default();
         let floor = [[0.0, -200.0, 0.0], [900.0, -200.0, 0.0], [0.0, 900.0, 0.0]];
-        scene.solids.push(Solid { corners: floor, slide: None });
+        scene.solids.push(Solid::new(floor, None));
         // At the first axis' origin, facing along it.
         let gate =
             [[0.0, -100.0, 0.0], [0.0, 100.0, 0.0], [0.0, 100.0, 250.0], [0.0, -100.0, 250.0]];

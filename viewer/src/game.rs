@@ -643,8 +643,7 @@ mod tests {
         if wall {
             triangles.push([[600.0, -far, -far], [600.0, far, -far], [600.0, 0.0, far]]);
         }
-        scene.solids =
-            triangles.into_iter().map(|corners| Solid { corners, slide: None }).collect();
+        scene.solids = triangles.into_iter().map(|corners| Solid::new(corners, None)).collect();
         scene
     }
 

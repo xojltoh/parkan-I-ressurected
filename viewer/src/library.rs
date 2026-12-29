@@ -111,7 +111,7 @@ impl Library {
             let texel_density = texel_density(&corners, &scene.textures[texture]);
             let slide = slides.get(&i).copied();
             let [a, b, c, d] = level.positions(polygon);
-            scene.solids.extend([[a, b, c], [a, c, d]].map(|corners| Solid { corners, slide }));
+            scene.solids.extend([[a, b, c], [a, c, d]].map(|corners| Solid::new(corners, slide)));
             if let Some(number) = polygon.gate {
                 scene.gates.push(Gate::new(number, [a, b, c, d]));
             }
