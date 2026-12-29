@@ -414,7 +414,12 @@ fn the_space_game_can_be_played() -> Result<()> {
         let campaign = &mut voyage.state.campaign;
         campaign.flight.player.items[FUEL] = 100_000;
         campaign.flight.player.items[parkan_space::campaign::SMALL_JUMPER] = 1;
-        let next = (system * 5 + step + 1) % (campaign.map.systems.len() - campaign.map.hidden);
+        let count = campaign.map.systems.len() - campaign.map.hidden;
+        // Every run has another galaxy, and many stars have no planets.
+        let next = (0..count)
+            .map(|i| (system * 5 + step + 1 + i) % count)
+            .find(|&next| next != system && !campaign.map.systems[next].planets.is_empty())
+            .context("no planets")?;
         if campaign.jump(next).is_ok() {
             voyage.load(voyage.state.clone())?;
         }
