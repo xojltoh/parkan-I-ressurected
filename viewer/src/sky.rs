@@ -37,7 +37,7 @@ const GUNS: usize = 4;
 const SHOT_SIZE: f64 = 7.0;
 /// Light on the side of ships that is turned away from the star.
 const SHADE: f32 = 0.35;
-const DOTS: usize = 1500;
+const FAINT_DOTS: usize = 1500;
 /// The middle of the window, of the height of the screen.
 const MIDDLE: f32 = 186.0 / 480.0;
 
@@ -345,8 +345,11 @@ fn dots(map: &StarMap, system: usize) -> Vec<(Point, u32)> {
             (near(unit(away)), COLORS[usize::from(class) % COLORS.len()])
         })
         .collect();
+    // The map lies to one side of many systems, and an empty sky would not show
+    // that the ship turns.
+    let all = dots.len() + FAINT_DOTS;
     let mut random = Random::new(1);
-    while dots.len() < DOTS {
+    while dots.len() < all {
         let away: Vector = [(); 3].map(|()| f64::from(random.below_i32(2001) - 1000));
         let gray = u32::from(random.below_u8(130)) + 50;
         if vector::length(away) <= 1000.0 {

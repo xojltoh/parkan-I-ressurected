@@ -448,3 +448,50 @@ fn every_place_of_the_space_game_exists() -> Result<()> {
     ensure!(stay.world == "ARGUS" && stay.secret == Some(Secret::Shield), "{stay:?}");
     Ok(())
 }
+
+/// Starts, flies to a planet, lands, looks at the computer, takes off, and
+/// looks at a ship, with nothing but keys.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn keys_are_enough_to_land_and_fly_on() -> Result<()> {
+    use crate::voyage::Voyage;
+    use winit::keyboard::KeyCode;
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let mut frame = Frame::new(640, 480);
+    let none = HashSet::new();
+    for landing in 0..3 {
+        voyage.press(&mut session, KeyCode::KeyV)?;
+        voyage.press(&mut session, KeyCode::KeyA)?;
+        let mut ticks = 0;
+        while voyage.is_in_space() {
+            voyage.advance(&mut session, &none, 0.04)?;
+            ticks += 1;
+            if ticks == 50 {
+                voyage.draw_space(&mut frame);
+                picture(&format!("keys-{landing}-way"), &frame)?;
+            }
+            ensure!(!voyage.is_over(), "died on the way");
+            ensure!(ticks < 25 * 180, "landing {landing} takes more than three minutes");
+        }
+        println!("landed after {} seconds", ticks / 25);
+        session.game.remove_robots();
+        session.draw(&mut frame, 0.0);
+        picture(&format!("keys-{landing}-aboard"), &frame)?;
+        voyage.press(&mut session, KeyCode::KeyE)?;
+        // The last line leads back to the ship.
+        voyage.press(&mut session, KeyCode::ArrowUp)?;
+        voyage.press(&mut session, KeyCode::Enter)?;
+        ensure!(voyage.is_in_space(), "no way back from landing {landing}");
+        voyage.draw_space(&mut frame);
+        picture(&format!("keys-{landing}-off"), &frame)?;
+    }
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        voyage.draw_space(&mut frame);
+    }
+    println!("space: {:?} a picture", start.elapsed() / 100);
+    Ok(())
+}
