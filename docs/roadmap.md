@@ -7,13 +7,15 @@ files of an original installation.
 2. **Walkable levels** (done): `viewer`; walls, doors, lifts, and gates that
    join levels into stations. The next level is seen through an open gate.
 3. **Indoor action** (done): robots, weapons, items, helmet, sound and music,
-   saves. Robots behave as in the original.
+   saves. Robots behave as in the original, except that they keep away from
+   walls, and that all of a place fight back once one is shot.
 4. **Space game** (done, see `space.md`): star map, flight, fights, colonies,
    trade, missions, contacts, meetings and the story to its end.
 5. **Closer to the original**: its pictures for computers, star map and menus,
    computers and buttons in the levels (`WALK3D.DLL`), dialogue, water.
 6. **Video**: films of landing, docking, taking off, death and the end (done);
-   the four films of the introduction with `iv41` (Indeo 4) are left out.
+   the English introduction with `iv41` (Indeo 4) is left out, the Russian
+   one is shown.
 
 ## Known from the executables
 

@@ -2,8 +2,9 @@
 //! `PARKAN="path/to/Parkan" cargo test -- --ignored`.
 
 use crate::library::Library;
-use crate::render::{Camera, Frame, dot, subtract};
+use crate::render::{Camera, Frame, Point, dot, subtract};
 use crate::save::Save;
+use crate::scene::Scene;
 use crate::session::{Controls, Session};
 use crate::walk::{floor_below, obstacle};
 use anyhow::{Context, Result, ensure};
@@ -554,5 +555,50 @@ fn films_are_shown_on_the_way() -> Result<()> {
     watch(&mut voyage, &mut session, "death")?;
     voyage.advance(&mut session, &none, 0.04)?;
     ensure!(!voyage.films.is_showing(), "death is shown twice");
+    Ok(())
+}
+
+/// How far it is to the nearest wall around a place, up to `most`.
+fn room_around(scene: &Scene, [x, y, z]: Point, most: f32) -> f32 {
+    let distance = |i: u8| {
+        let (sin, cos) = (f32::from(i) * std::f32::consts::TAU / 24.0).sin_cos();
+        let wall = obstacle(scene, [x, y, z], [x + cos * most, y + sin * most, z]);
+        wall.map_or(most, |part| part * most)
+    };
+    (0..24).map(distance).fold(most, f32::min)
+}
+
+/// Robots walk around for some seconds without getting stuck in walls.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn robots_keep_away_from_walls() -> Result<()> {
+    let names = session("LAB1")?.library.level_names();
+    let (next, names) = (AtomicUsize::new(0), &names);
+    // Moments of robots: all of them, and those too near to a wall.
+    let watch = || -> Result<[usize; 2]> {
+        let mut moments = [0; 2];
+        while let Some(name) = names.get(next.fetch_add(4, Ordering::Relaxed)) {
+            let mut session = session(name)?;
+            for _ in 0..200 {
+                session.advance(Controls::default(), 0.05)?;
+                for [x, y, z] in session.game.robot_places() {
+                    let room = room_around(&session.scene, [x, y, z + 100.0], 60.0);
+                    moments[0] += 1;
+                    moments[1] += usize::from(room < 40.0);
+                }
+            }
+        }
+        Ok(moments)
+    };
+    let [all, near] = thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS).map(|_| scope.spawn(watch)).collect();
+        let join = |thread: thread::ScopedJoinHandle<_>| thread.join().expect("a test panicked");
+        threads.into_iter().map(join).try_fold([0, 0], |sum: [usize; 2], moments| {
+            let moments: [usize; 2] = moments?;
+            Ok::<_, anyhow::Error>([sum[0] + moments[0], sum[1] + moments[1]])
+        })
+    })?;
+    println!("{near} of {all} moments near a wall");
+    ensure!(all > 1000 && near * 10 < all, "robots are at walls: {near} of {all} moments");
     Ok(())
 }

@@ -24,6 +24,10 @@ const REST: f32 = 6.0;
 /// How much deeper the floor ahead may be. A guess.
 const DROP: f32 = 100.0;
 const KNEE: f32 = 50.0;
+/// From the middle to a side, for each unit of height.
+const WIDTH: f32 = 0.22;
+/// Between a robot and a wall.
+const GAP: f32 = 8.0;
 const DIRECTIONS: usize = 8;
 
 /// The type numbers of the game are the index plus 101.
@@ -118,6 +122,10 @@ pub struct Robot {
     clock: f32,
     /// Seconds until the next decision.
     pause: f32,
+    /// How much less room than it needs it puts up with, from 0 to 1, where
+    /// there is no better way.
+    #[serde(default)]
+    squeeze: f32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -147,12 +155,13 @@ impl Robot {
             task: Task::Walk,
             clock: 0.0,
             pause: 1.0,
+            squeeze: 0.0,
         }
     }
 
     /// Whether a saved robot can exist.
     pub fn is_valid(&self) -> bool {
-        self.kind < KINDS.len()
+        self.kind < KINDS.len() && (0.0..=1.0).contains(&self.squeeze)
     }
 
     pub fn kind(&self) -> &'static Kind {
@@ -166,7 +175,7 @@ impl Robot {
 
     pub fn body(&self) -> Body {
         let height = self.kind().height;
-        Body { feet: self.feet(), radius: height * 0.22, height: height * 0.9 }
+        Body { feet: self.feet(), radius: height * WIDTH, height: height * 0.9 }
     }
 
     pub fn is_broken(&self) -> bool {
@@ -183,8 +192,15 @@ impl Robot {
         self.health -= damage;
         if self.health < least {
             self.begin(Task::Broken);
-        } else if self.task == Task::Walk {
-            self.face(shooter);
+        } else {
+            self.notice(shooter);
+        }
+    }
+
+    /// Turns to somebody, unless it is busy.
+    pub fn notice(&mut self, place: Point) {
+        if self.task == Task::Walk {
+            self.face(place);
         }
     }
 
@@ -221,7 +237,7 @@ impl Robot {
     }
 
     fn advance(&mut self, scene: &Scene, seconds: f32) {
-        if !self.is_free(scene, self.view.yaw) {
+        if !self.is_free(scene, self.view.yaw, self.squeeze) {
             return;
         }
         let way = self.kind().step() / self.kind().pause() * seconds;
@@ -253,25 +269,43 @@ impl Robot {
         self.kind().voice.filter(|_| talks).map(Act::Speak)
     }
 
-    /// Whether it can go on in a direction.
-    fn is_free(&self, scene: &Scene, yaw: f32) -> bool {
+    /// Whether it can go on in a direction. The original only looks straight
+    /// ahead, and half of a robot may walk inside of a wall.
+    fn is_free(&self, scene: &Scene, yaw: f32, squeeze: f32) -> bool {
         let [x, y, z] = self.feet();
-        let way = self.kind().step() + 36.0;
-        let ahead = [x + yaw.cos() * way, y + yaw.sin() * way];
+        let side = (self.kind().height * WIDTH + GAP) * (1.0 - squeeze);
+        let way = self.kind().step() + side.max(36.0);
+        let (sin, cos) = yaw.sin_cos();
+        let ahead = [x + cos * way, y + sin * way];
         let at = |[x, y]: [f32; 2], height: f32| [x, y, z + height];
         let floor = floor_below(scene, at(ahead, KNEE));
         floor.is_some_and(|floor| floor > z - DROP)
             && obstacle(scene, at([x, y], KNEE), at(ahead, KNEE)).is_none()
             && self.kind().fits(scene, at(ahead, 0.0))
+            && (squeeze >= 1.0
+                || [side, 0.0, -side].into_iter().all(|side| {
+                    let aside = |[x, y]: [f32; 2]| [x - sin * side, y + cos * side];
+                    let (here, there) = (aside([x, y]), aside(ahead));
+                    // Pipes and tables are above the knees.
+                    [KNEE, self.kind().height * 0.5].into_iter().all(|height| {
+                        obstacle(scene, at([x, y], height), at(here, height)).is_none()
+                            && obstacle(scene, at(here, height), at(there, height)).is_none()
+                    })
+                }))
     }
 
     /// Looks to both sides for the nearest direction that is free.
     fn turn_at_obstacles(&mut self, scene: &Scene, random: &mut Random) {
         let side = if random.below(2) == 0 { FRAC_PI_8 } else { -FRAC_PI_8 };
         let turns = (1_u8..=8).flat_map(|n| [f32::from(n) * side, f32::from(n) * -side]);
-        let directions = std::iter::once(0.0).chain(turns).map(|turn| self.view.yaw + turn);
-        if let Some(yaw) = directions.into_iter().find(|&yaw| self.is_free(scene, yaw)) {
-            self.view.yaw = yaw;
+        let turns = std::iter::once(0.0).chain(turns);
+        let directions: Vec<_> = turns.map(|turn| self.view.yaw + turn).collect();
+        for squeeze in [0.0, 0.4, 1.0] {
+            let mut free = directions.iter().filter(|&&yaw| self.is_free(scene, yaw, squeeze));
+            if let Some(&yaw) = free.next() {
+                (self.view.yaw, self.squeeze) = (yaw, squeeze);
+                return;
+            }
         }
     }
 

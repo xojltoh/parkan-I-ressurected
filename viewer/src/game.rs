@@ -48,6 +48,8 @@ const SUPPLIES: usize = 2;
 /// Fuel is spread over so many cans at most.
 const CANS: u32 = 6;
 const FRIENDLY: i32 = 100;
+/// A mood in which robots attack whenever they can.
+const PROVOKED: i32 = -20;
 /// Below this mood robots may attack.
 const HOSTILE: i32 = -5;
 
@@ -167,6 +169,10 @@ pub struct Game {
     random: Random,
     /// What robots think of the player: below 0, they are hostile.
     mood: i32,
+    /// The player shot at a robot here. All of them fight then, however well
+    /// they thought of the player.
+    #[serde(default)]
+    is_provoked: bool,
     /// Without it, levels are filled as they allow.
     #[serde(default)]
     crew: Option<Crew>,
@@ -295,6 +301,7 @@ impl Game {
             fight: 0.0,
             random: Random::new(seed),
             mood: START_MOOD,
+            is_provoked: false,
             crew: None,
         }
     }
@@ -342,7 +349,12 @@ impl Game {
 
     /// Whether robots here would shoot.
     pub fn is_guarded(&self) -> bool {
-        self.mood < HOSTILE && self.robots_left() > 0
+        self.temper() < HOSTILE && self.robots_left() > 0
+    }
+
+    /// How robots behave now, whatever their clan will think later.
+    fn temper(&self) -> i32 {
+        if self.is_provoked { self.mood.min(PROVOKED) } else { self.mood }
     }
 
     /// Whether nothing in a saved game is impossible.
@@ -560,9 +572,10 @@ impl Game {
     }
 
     fn move_robots(&mut self, room: Room, target: Option<Body>, seconds: f32) {
+        let temper = self.temper();
         let mut population = std::mem::take(self.population(room.level));
         for robot in &mut population.robots {
-            let act = robot.update(room.scene, target, self.mood, &mut self.random, seconds);
+            let act = robot.update(room.scene, target, temper, &mut self.random, seconds);
             let place = Some(room.heard(robot.body().feet));
             match act {
                 Some(robot::Act::Speak(sound)) => self.noises.push(Noise { sound, place }),
@@ -668,13 +681,19 @@ impl Game {
 
     fn damage_robot(&mut self, room: Room, robot: usize, weapon: usize, shooter: Point) {
         self.fight = FIGHT_TIME;
+        let is_first = !std::mem::replace(&mut self.is_provoked, true);
         let level = self.population(room.level);
         let robot = &mut level.robots[robot];
         robot.damage(WEAPONS[weapon].damage, BROKEN, shooter);
-        if !robot.is_broken() {
+        let (is_broken, feet) = (robot.is_broken(), robot.body().feet);
+        if is_first {
+            // The others come to help.
+            level.robots.iter_mut().for_each(|robot| robot.notice(shooter));
+        }
+        if !is_broken {
             return;
         }
-        let place = Some(room.heard(robot.body().feet));
+        let place = Some(room.heard(feet));
         let cleared = working(level).next().is_none();
         self.mood += REVENGE;
         self.noises.push(Noise { sound: ROBOT_BREAKS, place });
@@ -1052,6 +1071,24 @@ mod tests {
         // Who goes through sees it behind the gate.
         game.pass(&passages[0]);
         assert_eq!((game.shots[0].beyond, game.level.as_str()), (Some(0), "next"));
+    }
+
+    #[test]
+    fn friendly_robots_fight_back() {
+        let scene = scene(false);
+        let robots = [[900.0, 0.0, 0.0], [900.0, 600.0, 0.0]];
+        let mut game = game(robots.map(|place| Robot::new(1, place, 0.0)).into(), Vec::new());
+        game.mood = FRIENDLY;
+        play(&mut game, &scene, Orders::default(), 10.0);
+        assert_eq!(game.player.health, MAX_HEALTH);
+        game.levels.get_mut("").unwrap().robots[0] = Robot::new(1, [900.0, 0.0, 0.0], 0.0);
+        while !game.is_provoked {
+            play(&mut game, &scene, FIRE, 0.1);
+        }
+        play(&mut game, &scene, Orders::default(), 10.0);
+        assert!(game.player.health < MAX_HEALTH);
+        // Their clan does not hate the player for one shot.
+        assert!(game.deeds().relation > 0);
     }
 
     #[test]
