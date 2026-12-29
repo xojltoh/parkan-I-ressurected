@@ -11,7 +11,7 @@ const MAX_SIDE: u32 = 256;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Font {
     pub height: usize,
-    /// One for each byte of a text.
+    /// One for each byte of a text in Windows-1251.
     pub glyphs: Vec<Glyph>,
 }
 
@@ -59,7 +59,7 @@ impl Font {
         let height = u32_at(data, 8);
         ensure!((1..=MAX_SIDE).contains(&height), "invalid height: {height}");
         let height = height as usize;
-        let glyphs = (0..GLYPHS)
+        let mut glyphs = (0..GLYPHS)
             .map(|i| {
                 let [offset, advance] = [0, 4].map(|at| u32_at(data, HEADER + i * 8 + at));
                 ensure!(advance <= MAX_SIDE, "glyph {i} is too wide");
@@ -69,9 +69,25 @@ impl Font {
                 let dots = read_dots(runs, height).with_context(|| format!("glyph {i}"))?;
                 Ok(Glyph { advance: advance as usize, dots })
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?;
+        reorder(&mut glyphs);
         Ok(Self { height, glyphs })
     }
+}
+
+/// Some fonts have their Cyrillic letters where DOS had them (code page 866).
+fn reorder(glyphs: &mut [Glyph]) {
+    let has = |letters: std::ops::Range<usize>| {
+        glyphs[letters].iter().any(|glyph| !glyph.dots.is_empty())
+    };
+    if !has(0x80..0xa0) || has(0xc0..0xe0) {
+        return;
+    }
+    let old = glyphs.to_vec();
+    // The capital letters and the first half of the small ones, then the rest.
+    glyphs[0xc0..0xf0].clone_from_slice(&old[0x80..0xb0]);
+    glyphs[0xf0..].clone_from_slice(&old[0xe0..0xf0]);
+    (glyphs[0xa8], glyphs[0xb8]) = (old[0xf0].clone(), old[0xf1].clone());
 }
 
 /// Rows start at the bottom.
@@ -111,6 +127,24 @@ fn read_dots(runs: &[u8], height: usize) -> Result<Vec<Dot>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_fonts_have_the_same_order() {
+        let letter = |i| Glyph { advance: i, dots: vec![Dot { x: 0, y: 0, color: 1 }] };
+        let mut dos = vec![Glyph::default(); GLYPHS];
+        for i in (0x80..0xb0).chain(0xe0..0xf2) {
+            dos[i] = letter(i);
+        }
+        reorder(&mut dos);
+        let found = |letter| dos[usize::from(encode(letter))].advance;
+        assert_eq!(
+            ['А', 'Я', 'а', 'п', 'р', 'я', 'Ё'].map(found),
+            [0x80, 0x9f, 0xa0, 0xaf, 0xe0, 0xef, 0xf0]
+        );
+        let windows = dos.clone();
+        reorder(&mut dos);
+        assert_eq!(dos, windows);
+    }
 
     fn font(runs: &[u8]) -> Vec<u8> {
         let mut data = vec![0; 8];

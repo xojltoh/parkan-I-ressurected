@@ -40,6 +40,7 @@ also run the tests that need an original installation:
 - `walk.rs` collision; `movers.rs` doors and lifts
 - `game.rs` weapons, items, health; `robot.rs` behavior of robots;
   `speech.rs` what they say
+- `russian.rs` texts for the Russian edition; a new text needs a line there
 - `assets.rs` pictures and models of what moves; `hud.rs`, `sound.rs`
 
 `original.rs` plays all levels of a real installation without a window.

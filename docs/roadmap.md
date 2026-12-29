@@ -12,8 +12,8 @@ files of an original installation.
 4. **Space game** (done, see `space.md`): star map, flight, fights, colonies,
    trade, missions, contacts, meetings and the story to its end.
 5. **Closer to the original**: computers in the levels, menu, faces and
-   voices in space, what robots say, star map (done); its pictures for the
-   other displays, Russian texts in space, water.
+   voices in space, what robots say, star map, Russian texts (done); its
+   pictures for the other displays, water.
 6. **Video**: films of landing, docking, taking off, death and the end (done);
    the English introduction with `iv41` (Indeo 4) is left out, the Russian
    one is shown.

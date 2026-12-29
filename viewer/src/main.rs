@@ -18,6 +18,7 @@ mod original;
 mod passage;
 mod render;
 mod robot;
+mod russian;
 mod save;
 mod scene;
 mod session;

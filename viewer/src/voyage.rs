@@ -10,6 +10,7 @@ use crate::game::Tone;
 use crate::hud::{GREEN, WHITE, centered, font, text};
 use crate::library::{find_file, open_archive};
 use crate::render::Frame;
+use crate::russian::shown;
 use crate::session::{Session, seed};
 use crate::sky::Sky;
 use crate::speech::Speech;
@@ -723,9 +724,10 @@ fn sound(event: &Event, ear: Vector) -> Option<Sound> {
 /// Lines short enough for the screen.
 fn wrap(text: &str) -> Vec<String> {
     let mut lines = vec![String::new()];
-    for word in text.split_whitespace() {
+    let length = |text: &str| text.chars().count();
+    for word in shown(text).split_whitespace() {
         let last = lines.len() - 1;
-        if !lines[last].is_empty() && lines[last].len() + word.len() >= LINE_LENGTH {
+        if !lines[last].is_empty() && length(&lines[last]) + length(word) >= LINE_LENGTH {
             lines.push(word.to_owned());
         } else {
             if !lines[last].is_empty() {

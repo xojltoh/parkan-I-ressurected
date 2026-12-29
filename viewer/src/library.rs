@@ -45,6 +45,7 @@ pub struct Library {
 
 impl Library {
     pub fn open(game: &Path) -> Result<Self> {
+        crate::russian::choose(is_russian(game)?);
         let system = open_archive(game, "SYS.LIB")?;
         let entry = system.find("PAL1.PAL").context("no PAL1.PAL in SYS.LIB")?;
         Ok(Self {

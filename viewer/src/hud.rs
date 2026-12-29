@@ -3,6 +3,7 @@
 use crate::game::{Game, MAX_HEALTH, WEAPONS};
 use crate::library::{Library, open_archive};
 use crate::render::Frame;
+use crate::russian::shown;
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
 use parkan_formats::font::{Font, encode};
@@ -133,7 +134,7 @@ pub fn paint_at(frame: &mut Frame, sprite: &Sprite, [left, top]: [usize; 2], pal
 
 pub fn text(frame: &mut Frame, font: &Font, at: [usize; 2], color: u32, line: &str) {
     let mut x = at[0];
-    for letter in line.chars() {
+    for letter in shown(line).chars() {
         let glyph = &font.glyphs[usize::from(encode(letter))];
         for dot in &glyph.dots {
             // Color 0 is the shadow.
@@ -149,13 +150,14 @@ pub fn centered(frame: &mut Frame, font: &Font, y: usize, color: u32, line: &str
 }
 
 pub fn width(font: &Font, line: &str) -> usize {
-    line.chars().map(|letter| font.glyphs[usize::from(encode(letter))].advance).sum()
+    shown(line).chars().map(|letter| font.glyphs[usize::from(encode(letter))].advance).sum()
 }
 
 /// Breaks a text into lines of no more than some width.
 pub fn wrap(font: &Font, line: &str, most: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
-    for word in line.split_whitespace() {
+    // Its parts would not be known.
+    for word in shown(line).split_whitespace() {
         let last = lines.last_mut().expect("there is always one");
         if last.is_empty() {
             last.push_str(word);
