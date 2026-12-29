@@ -28,6 +28,8 @@ pub struct Mover {
     pub open: f32,
     moving: bool,
     lift: Option<Lift>,
+    /// The number of the gate to another level that this door closes.
+    pub gate: Option<usize>,
 }
 
 struct Lift {
@@ -52,11 +54,20 @@ pub struct Slide {
 impl Mover {
     #[cfg(test)]
     pub fn door(center: Point) -> Self {
-        Self { center, open: 0.0, moving: false, lift: None }
+        Self::new(center, None, None)
+    }
+
+    fn new(center: Point, lift: Option<Lift>, gate: Option<usize>) -> Self {
+        Self { center, open: 0.0, moving: false, lift, gate }
+    }
+
+    /// Whether a player fits through.
+    pub fn is_open(&self) -> bool {
+        self.open > 0.9
     }
 
     /// Reacts to a player whose feet are at a place, and to robots, who open
-    /// doors but do not use lifts. Returns the sound it makes.
+    /// doors but do not leave the level or use lifts. Returns the sound it makes.
     pub fn update(&mut self, feet: Point, robots: &[Point], seconds: f32) -> Option<usize> {
         let away = subtract(feet, self.center);
         let near = away[0].hypot(away[1]) < REACH;
@@ -64,10 +75,11 @@ impl Mover {
         let (target, speed) = match &mut self.lift {
             None => {
                 let near = near && away[2].abs() < REACH
-                    || robots.iter().any(|robot| {
-                        let away = subtract(*robot, self.center);
-                        dot(away, away) < ROBOT_REACH * ROBOT_REACH
-                    });
+                    || self.gate.is_none()
+                        && robots.iter().any(|robot| {
+                            let away = subtract(*robot, self.center);
+                            dot(away, away) < ROBOT_REACH * ROBOT_REACH
+                        });
                 (f32::from(u8::from(near)), DOOR_SPEED)
             }
             Some(lift) => {
@@ -125,9 +137,7 @@ pub fn find(level: &Level) -> (Vec<Mover>, HashMap<usize, Slide>) {
     }
     for walls in doors.values() {
         add_door(level, walls, movers.len(), &mut slides);
-        let (low, size) = bounds(level, walls);
-        let center = std::array::from_fn(|i| low[i] + size[i] / 2.0);
-        movers.push(Mover { center, open: 0.0, moving: false, lift: None });
+        movers.push(Mover::new(middle(level, walls), None, None));
     }
     for (i, floor) in level.floors.iter().enumerate() {
         if let Some([low, high]) = floor.lift {
@@ -142,8 +152,21 @@ pub fn find(level: &Level) -> (Vec<Mover>, HashMap<usize, Slide>) {
             let half_size = [size[0] / 2.0, size[1] / 2.0];
             let center = [corner[0] + half_size[0], corner[1] + half_size[1], high];
             let lift = Lift { low, high, half_size, target: 0.0, boarded: false };
-            movers.push(Mover { center, open: 0.0, moving: false, lift: Some(lift) });
+            movers.push(Mover::new(center, Some(lift), None));
         }
+    }
+    // Last, as saved games tell movers apart by their order.
+    let mut gates: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, wall) in level.walls.iter().enumerate() {
+        if let Some(gate) = wall.gate {
+            gates.entry(gate).or_default().push(i);
+        }
+    }
+    for (gate, walls) in gates {
+        let distance = [0.0, 0.0, bounds(level, &walls).1[2]];
+        let slide = Slide { mover: movers.len(), start: [0.0; 3], distance };
+        slides.extend(walls.iter().map(|&wall| (wall, slide)));
+        movers.push(Mover::new(middle(level, &walls), None, Some(gate)));
     }
     (movers, slides)
 }
@@ -198,6 +221,11 @@ fn lift_parts(level: &Level, platform: usize) -> Vec<usize> {
         parts.extend(found);
     }
     parts
+}
+
+fn middle(level: &Level, polygons: &[usize]) -> Point {
+    let (low, size) = bounds(level, polygons);
+    std::array::from_fn(|i| low[i] + size[i] / 2.0)
 }
 
 /// Lowest corner and size of the box around polygons.
@@ -261,6 +289,25 @@ mod tests {
             slides(HALF_DOOR, &[front, right, edge]),
             [[-100.0, 0.0, 0.0], [100.0, 0.0, 0.0], [-100.0, 0.0, 0.0]]
         );
+    }
+
+    #[test]
+    fn gates_rise_for_the_player_only() {
+        let mut level = Level::default();
+        let front = [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 0.0, 200.0], [0.0, 0.0, 200.0]];
+        let wall = polygon(&mut level.vertices, front, 53);
+        level.walls.push(Polygon { gate: Some(3), ..wall });
+        let (mut movers, slides) = find(&level);
+        assert_eq!(slides[&0].distance, [0.0, 0.0, 200.0]);
+        let gate = &mut movers[0];
+        assert_eq!(gate.gate, Some(3));
+        let place = [50.0, 100.0, 0.0];
+        gate.update([900.0, 0.0, 0.0], &[place], 1.0);
+        assert!(gate.open < 1e-6, "a robot has no business outside");
+        gate.update(place, &[], 0.1);
+        assert!(gate.open > 0.0 && !gate.is_open(), "takes its time");
+        gate.update(place, &[], 1.0);
+        assert!(gate.is_open());
     }
 
     #[test]

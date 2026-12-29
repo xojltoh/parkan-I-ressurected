@@ -5,6 +5,7 @@ use crate::render::{Camera, Frame, dot, subtract};
 use crate::session::{Controls, Session};
 use crate::walk::{floor_below, obstacle};
 use anyhow::{Context, Result, ensure};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, thread};
@@ -83,6 +84,69 @@ fn play_levels(next: &AtomicUsize, names: &[String]) -> Result<Tally> {
         ensure!(session.camera == place && session.game.robots_left() == left, "{name} changed");
     }
     Ok(tally)
+}
+
+/// Every gate between two levels, once: its station, level and number there.
+fn gates(session: &Session) -> Result<Vec<(String, usize, usize)>> {
+    let mut known = HashSet::new();
+    let mut gates = Vec::new();
+    for name in session.library.world_names() {
+        let world = session.library.world(&name)?.context("no world")?;
+        for (i, zone) in world.zones.iter().enumerate() {
+            for (gate, link) in zone.gates.iter().enumerate() {
+                let next = world.zones.get(link.zone).context("a gate leads nowhere")?;
+                if known.insert((zone.level.clone(), gate, next.level.clone(), link.gate)) {
+                    gates.push((name.clone(), i, gate));
+                }
+            }
+        }
+    }
+    Ok(gates)
+}
+
+/// Walks until the level changes; returns how long that took.
+fn leave(session: &mut Session, ahead: f32) -> Result<Option<f32>> {
+    session.take_arrival();
+    for i in 0..60_u8 {
+        session.advance(Controls { ahead, ..Controls::default() }, STEP)?;
+        if session.take_arrival() {
+            return Ok(Some(f32::from(i) * STEP));
+        }
+    }
+    Ok(None)
+}
+
+fn pass_gates(next: &AtomicUsize, gates: &[(String, usize, usize)]) -> Result<usize> {
+    let mut session = session("LAB1")?;
+    let mut count = 0;
+    while let Some((station, zone, gate)) = gates.get(next.fetch_add(1, Ordering::Relaxed)) {
+        let name = || format!("gate {gate} of level {zone} in {station}");
+        session.face_gate(station, *zone, *gate).with_context(name)?;
+        let time = leave(&mut session, 1.0)?.with_context(name)?;
+        ensure!(time > 0.4, "{} did not open visibly", name());
+        // Backwards, and on: the player must not end up in the gate again.
+        leave(&mut session, -1.0)?.with_context(|| format!("no way back through {}", name()))?;
+        ensure!(session.zone() == Some(*zone), "{} leads back elsewhere", name());
+        ensure!(leave(&mut session, -1.0)?.is_none(), "thrown back at {}", name());
+        count += 1;
+    }
+    Ok(count)
+}
+
+#[test]
+#[ignore = "needs an original installation"]
+fn gates_open_and_lead_both_ways() -> Result<()> {
+    let gates = gates(&session("LAB1")?)?;
+    let next = AtomicUsize::new(0);
+    let counts = thread::scope(|scope| {
+        let threads: Vec<_> =
+            (0..THREADS).map(|_| scope.spawn(|| pass_gates(&next, &gates))).collect();
+        let join = |thread: thread::ScopedJoinHandle<_>| thread.join().expect("a test panicked");
+        threads.into_iter().map(join).collect::<Result<Vec<_>>>()
+    })?;
+    println!("{} gates", gates.len());
+    assert_eq!(counts.iter().sum::<usize>(), gates.len());
+    Ok(())
 }
 
 #[test]

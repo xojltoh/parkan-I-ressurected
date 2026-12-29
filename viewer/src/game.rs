@@ -28,6 +28,8 @@ const REACH: f32 = 80.0;
 const FAR: f32 = 20_000.0;
 const FRAMES_PER_SECOND: f32 = 14.0;
 const MESSAGE_TIME: f32 = 4.0;
+/// Long enough to bridge the pauses between shots.
+const FIGHT_TIME: f32 = 10.0;
 /// Robots do not appear closer than this to someone who enters.
 const CLEARANCE: f32 = 700.0;
 /// It comes from the space game in the original. With this, robots attack
@@ -107,6 +109,16 @@ pub struct Noise {
     pub place: Option<Point>,
 }
 
+/// What music fits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tone {
+    Calm,
+    Fight,
+    /// No robots are left in the level.
+    Cleared,
+    Dead,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Game {
     pub player: Player,
@@ -123,6 +135,9 @@ pub struct Game {
     pub noises: Vec<Noise>,
     #[serde(skip)]
     message: Option<(String, f32)>,
+    /// Seconds until a fight counts as over.
+    #[serde(skip)]
+    fight: f32,
     random: Random,
     /// What robots think of the player: below 0, they are hostile.
     mood: i32,
@@ -215,6 +230,7 @@ impl Game {
             effects: Vec::new(),
             noises: Vec::new(),
             message: None,
+            fight: 0.0,
             random: Random::new(seed),
             mood: START_MOOD,
         }
@@ -259,6 +275,18 @@ impl Game {
 
     pub fn is_over(&self) -> bool {
         self.player.health <= 0
+    }
+
+    pub fn tone(&self) -> Tone {
+        if self.is_over() {
+            Tone::Dead
+        } else if self.fight > 0.0 {
+            Tone::Fight
+        } else if self.robots_left() == 0 {
+            Tone::Cleared
+        } else {
+            Tone::Calm
+        }
     }
 
     pub fn message(&self) -> Option<&str> {
@@ -317,6 +345,7 @@ impl Game {
             *left -= seconds;
         }
         self.message.take_if(|(_, left)| *left <= 0.0);
+        self.fight = (self.fight - seconds).max(0.0);
         self.player.rest(seconds);
         if orders.fire && !self.is_over() {
             self.fire(scene, camera);
@@ -370,6 +399,7 @@ impl Game {
             match act {
                 Some(robot::Act::Speak(sound)) => self.noises.push(Noise { sound, place }),
                 Some(robot::Act::Fire { weapon, shots }) => {
+                    self.fight = FIGHT_TIME;
                     self.noises.push(Noise { sound: WEAPONS[weapon].sound, place });
                     let shots = shots.into_iter().map(|[position, direction]| Shot {
                         weapon,
@@ -444,6 +474,7 @@ impl Game {
     }
 
     fn damage_robot(&mut self, robot: usize, weapon: usize, shooter: Point) {
+        self.fight = FIGHT_TIME;
         let level = self.population();
         let robot = &mut level.robots[robot];
         robot.damage(WEAPONS[weapon].damage, BROKEN, shooter);
@@ -466,6 +497,7 @@ impl Game {
         }
         self.player.health = (self.player.health - damage).max(0);
         self.player.pain = 1.0;
+        self.fight = FIGHT_TIME;
         let sound = if self.is_over() { PLAYER_DIES } else { HURT + self.random.below(5) };
         self.noises.push(Noise { sound, place: None });
     }
@@ -769,6 +801,22 @@ mod tests {
         let shots = game.player.ammo;
         play(&mut game, &scene(false), FIRE, 1.0);
         assert_eq!(game.player.ammo, shots, "the dead do not shoot");
+    }
+
+    #[test]
+    fn music_follows_the_fight() {
+        let scene = scene(false);
+        let robot = Robot::new(0, [500.0, 0.0, 0.0], 0.0);
+        let mut game = game(vec![robot], Vec::new());
+        assert_eq!(game.tone(), Tone::Calm);
+        game.damage_robot(0, 0, [0.0; 3]);
+        assert_eq!(game.tone(), Tone::Fight);
+        game.fight = 0.0;
+        game.population().robots.clear();
+        assert_eq!(game.tone(), Tone::Cleared);
+        game.damage_player(10_000);
+        play(&mut game, &scene, Orders::default(), 0.1);
+        assert_eq!(game.tone(), Tone::Dead, "even while others still shoot");
     }
 
     #[test]

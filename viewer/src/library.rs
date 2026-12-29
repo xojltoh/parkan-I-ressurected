@@ -77,6 +77,12 @@ impl Library {
         Ok((scene, camera))
     }
 
+    #[cfg(test)]
+    pub fn world_names(&self) -> Vec<String> {
+        let names = self.worlds.entries().iter().filter_map(|e| e.name.strip_suffix(".WLD"));
+        names.map(str::to_owned).collect()
+    }
+
     pub fn world(&self, name: &str) -> Result<Option<World>> {
         let Some(entry) = self.worlds.find(&format!("{name}.WLD")) else { return Ok(None) };
         World::parse(&self.worlds.read(entry)?).with_context(|| format!("world {name}")).map(Some)

@@ -20,6 +20,15 @@ GOG's `winmm.dll` implements that with `MUSIC/Track02.ogg` to `Track07.ogg`.
 - `410a79` pauses the CD, plays one of four sound clips instead, and resumes
   the CD with `41ef10(hwnd, 0)` shortly after the condition ends.
 
+The indoor game never changes the music: `WALK3D.DLL` does not touch it.
+
+## In the native engine
+
+The tracks change with what happens indoors, which the original does not do:
+6 in a fight and for some seconds after it, 3 in a level without robots, 7
+after death, 5 otherwise. 6 has by far the strongest beat of all, 3 and 5 have
+almost none, 7 is a low drone. Tracks fade over and go on where they stopped.
+
 ## Bug in GOG's wrapper
 
 The player thread (`6ad41280`) leaves its loop on pause, and on resume calls

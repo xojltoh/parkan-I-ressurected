@@ -156,7 +156,8 @@ impl App {
             self.announce_level()?;
         }
         let noises = std::mem::take(&mut self.session.game.noises);
-        if let Some(speaker) = &self.speaker {
+        if let Some(speaker) = &mut self.speaker {
+            speaker.play_music(self.session.game.tone(), seconds)?;
             let camera = &self.session.camera;
             speaker.listen(camera);
             for Noise { sound, place } in noises {
@@ -241,7 +242,7 @@ impl App {
             KeyCode::KeyH => self.options.helmet = !self.options.helmet,
             KeyCode::KeyL => self.options.bright = !self.options.bright,
             KeyCode::KeyM => {
-                if let Some(speaker) = &self.speaker {
+                if let Some(speaker) = &mut self.speaker {
                     speaker.toggle_music();
                 }
             }

@@ -16,6 +16,9 @@ pub const WAYPOINTS: std::ops::RangeInclusive<i16> = 1001..=1003;
 const ARRIVAL: f32 = 110.0;
 /// A door's front may be 16 before the gate, and players are 36 wide.
 const DEPARTURE: f32 = 60.0;
+/// The floor goes on for a bit behind a gate, where players may be before it
+/// is fully open.
+const AIRLOCK: f32 = 110.0;
 
 #[derive(Default)]
 pub struct Scene {
@@ -170,7 +173,7 @@ impl Scene {
         })
     }
 
-    /// The view of a player who comes through a gate.
+    /// The view of a player who comes through a gate, straight ahead.
     pub fn arrival(&self, gate: usize) -> Option<Camera> {
         let gate = self.gates.iter().find(|g| g.number == gate)?;
         let eye = [
@@ -182,17 +185,19 @@ impl Scene {
         Some(Camera { position, yaw: gate.normal[1].atan2(gate.normal[0]), pitch: 0.0 })
     }
 
-    /// The gate a player walks into.
+    /// The open gate a player walks into.
     pub fn departure(&self, position: Point, feet: f32) -> Option<usize> {
         let at = |gate: &&Gate| {
             let away = subtract(position, gate.center);
             let ahead = away[0] * gate.normal[0] + away[1] * gate.normal[1];
             let aside = away[0] * gate.normal[1] - away[1] * gate.normal[0];
-            (0.0..DEPARTURE).contains(&ahead)
+            (-AIRLOCK..DEPARTURE).contains(&ahead)
                 && aside.abs() < gate.half_width
                 && (feet - gate.center[2]).abs() < EYE_HEIGHT
         };
-        self.gates.iter().find(at).map(|gate| gate.number)
+        let gate = self.gates.iter().find(at)?;
+        let closed = |mover: &Mover| mover.gate == Some(gate.number) && !mover.is_open();
+        (!self.movers.iter().any(closed)).then_some(gate.number)
     }
 
     /// Puts the eye above the floor below it.

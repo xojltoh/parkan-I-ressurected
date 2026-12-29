@@ -1,5 +1,6 @@
 //! Sound effects, noises of the level and music.
 
+use crate::game::Tone;
 use crate::library::{find_file, open_archive};
 use crate::render::{Camera, Point, dot, subtract};
 use crate::scene::Places;
@@ -8,8 +9,8 @@ use parkan_formats::archive::Archive;
 use parkan_formats::script::Script;
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 use std::fs::File;
-use std::io::Cursor;
-use std::path::Path;
+use std::io::{BufReader, Cursor};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Sounds at this distance have half their volume.
@@ -17,8 +18,18 @@ const HALF_DISTANCE: f32 = 450.0;
 const SILENCE: f32 = 0.02;
 const NOISE_VOLUME: f32 = 0.5;
 const MUSIC_VOLUME: f32 = 0.35;
-/// The track the original plays for the first type of region.
-const MUSIC: &str = "Track05.ogg";
+/// How long one track takes to fade into another.
+const FADE_TIME: f32 = 1.5;
+
+/// The file of a track; `docs/music.md` says why these.
+fn track(tone: Tone) -> &'static str {
+    match tone {
+        Tone::Calm => "Track05.ogg",
+        Tone::Fight => "Track06.ogg",
+        Tone::Cleared => "Track03.ogg",
+        Tone::Dead => "Track07.ogg",
+    }
+}
 
 pub struct Speaker {
     stream: OutputStream,
@@ -26,7 +37,45 @@ pub struct Speaker {
     /// By their numbers in the script.
     effects: Vec<Option<Arc<[u8]>>>,
     noises: Vec<(Sink, Point)>,
-    music: Option<Sink>,
+    /// Nothing if the game has no files for music, as the version on a disc.
+    music: Option<Music>,
+}
+
+struct Music {
+    folder: PathBuf,
+    /// Those played so far, by their files, and how loud they are, from 0 to 1.
+    tracks: Vec<(&'static str, Sink, f32)>,
+    muted: bool,
+}
+
+impl Music {
+    /// Fades towards the track for a tone. The others keep their place.
+    fn follow(&mut self, stream: &OutputStream, tone: Tone, seconds: f32) -> Result<()> {
+        let wanted = track(tone);
+        if !self.muted && self.tracks.iter().all(|(name, ..)| *name != wanted) {
+            let sink = Sink::connect_new(stream.mixer());
+            sink.set_volume(0.0);
+            // Without the file there is silence, and no second try.
+            if let Some(path) = find_file(&self.folder, wanted)? {
+                let name = || path.display().to_string();
+                let file = File::open(&path).with_context(name)?;
+                sink.append(Decoder::new_looped(BufReader::new(file)).with_context(name)?);
+            }
+            self.tracks.push((wanted, sink, 0.0));
+        }
+        for (name, sink, volume) in &mut self.tracks {
+            *volume = fade(*volume, !self.muted && *name == wanted, seconds);
+            sink.set_volume(*volume * MUSIC_VOLUME);
+            if *volume > 0.0 { sink.play() } else { sink.pause() }
+        }
+        Ok(())
+    }
+}
+
+/// The volume of a track that was wanted, or not, for some more seconds.
+fn fade(volume: f32, wanted: bool, seconds: f32) -> f32 {
+    let change = seconds / FADE_TIME;
+    (if wanted { volume + change } else { volume - change }).clamp(0.0, 1.0)
 }
 
 impl Speaker {
@@ -37,28 +86,20 @@ impl Speaker {
         let read =
             |name: &Option<String>| name.as_ref().map(|name| wave(&archive, name)).transpose();
         let effects = script.sounds.iter().map(read).collect::<Result<_>>()?;
-        let mut speaker = Self { stream, archive, effects, noises: Vec::new(), music: None };
-        speaker.start_music(game)?;
-        Ok(speaker)
+        let folder = find_file(game, "MUSIC")?;
+        let music = folder.map(|folder| Music { folder, tracks: Vec::new(), muted: false });
+        Ok(Self { stream, archive, effects, noises: Vec::new(), music })
     }
 
-    /// The disc version of the game has no files for music.
-    fn start_music(&mut self, game: &Path) -> Result<()> {
-        let Some(folder) = find_file(game, "MUSIC")? else { return Ok(()) };
-        let Some(path) = find_file(&folder, MUSIC)? else { return Ok(()) };
-        let name = || path.display().to_string();
-        let file = File::open(&path).with_context(name)?;
-        let sink = Sink::connect_new(self.stream.mixer());
-        sink.set_volume(MUSIC_VOLUME);
-        sink.append(Decoder::new_looped(std::io::BufReader::new(file)).with_context(name)?);
-        self.music = Some(sink);
-        Ok(())
-    }
-
-    pub fn toggle_music(&self) {
-        if let Some(music) = &self.music {
-            if music.is_paused() { music.play() } else { music.pause() }
+    pub fn toggle_music(&mut self) {
+        if let Some(music) = &mut self.music {
+            music.muted = !music.muted;
         }
+    }
+
+    pub fn play_music(&mut self, tone: Tone, seconds: f32) -> Result<()> {
+        let Some(music) = &mut self.music else { return Ok(()) };
+        music.follow(&self.stream, tone, seconds)
     }
 
     pub fn play(&self, sound: usize, place: Option<Point>, camera: &Camera) -> Result<()> {
@@ -102,4 +143,19 @@ fn wave(archive: &Archive, name: &str) -> Result<Arc<[u8]>> {
 fn volume(place: Point, camera: &Camera) -> f32 {
     let away = subtract(place, camera.position);
     1.0 / (1.0 + dot(away, away) / (HALF_DISTANCE * HALF_DISTANCE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracks_fade_over() {
+        let mut volumes = [1.0, 0.0];
+        for _ in 0..15 {
+            volumes = [fade(volumes[0], false, 0.05), fade(volumes[1], true, 0.05)];
+        }
+        assert!(volumes.iter().all(|volume| (volume - 0.5).abs() < 0.01), "{volumes:?}");
+        assert!(fade(0.1, false, 1.0).abs() < 1e-6 && (fade(0.9, true, 1.0) - 1.0).abs() < 1e-6);
+    }
 }

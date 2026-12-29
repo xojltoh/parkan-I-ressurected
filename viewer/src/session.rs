@@ -9,7 +9,8 @@ use crate::save::Save;
 use crate::scene::Scene;
 use crate::walk::{EYE_HEIGHT, Walker};
 use anyhow::{Context, Result, ensure};
-use parkan_formats::world::World;
+use parkan_formats::world::{Link, World};
+use std::f32::consts::PI;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -53,6 +54,35 @@ struct Station {
     world: World,
     /// The number of the level there.
     zone: usize,
+}
+
+/// How a player comes into a level.
+#[derive(Clone, Copy)]
+struct Entrance {
+    gate: usize,
+    /// How far the player looks away from straight ahead. Who walks backwards
+    /// through a gate has to come out backwards, or would go in again at once.
+    turn: f32,
+    pitch: f32,
+}
+
+impl Entrance {
+    /// Nothing if the level has no such gate.
+    fn open(self, scene: &mut Scene) -> Option<Camera> {
+        let view = scene.arrival(self.gate)?;
+        for mover in &mut scene.movers {
+            if mover.gate == Some(self.gate) {
+                mover.open = 1.0;
+            }
+        }
+        Some(Camera { yaw: view.yaw + self.turn, pitch: self.pitch, ..view })
+    }
+}
+
+/// Where a gate of the current level leads.
+fn link(station: Option<&Station>, gate: usize) -> Option<Link> {
+    let station = station?;
+    station.world.zones[station.zone].gates.get(gate).copied()
 }
 
 /// The first level of a station, or a level and the station it is part of.
@@ -111,6 +141,24 @@ impl Session {
         self.populate()
     }
 
+    /// Starts a game in a level of a station, in front of a gate.
+    #[cfg(test)]
+    pub fn face_gate(&mut self, station: &str, zone: usize, gate: usize) -> Result<()> {
+        let world = self.library.world(station)?.context("no station")?;
+        let level = position(&self.names, &world.zones[zone].level)?;
+        self.station = Some(Station { name: station.to_owned(), world, zone });
+        self.game = new_game(self.station.as_ref());
+        self.open_level(level, Some(Entrance { gate, turn: PI, pitch: 0.0 }))?;
+        self.scene.movers.iter_mut().for_each(|mover| mover.open = 0.0);
+        Ok(())
+    }
+
+    /// The number of the level in its station.
+    #[cfg(test)]
+    pub fn zone(&self) -> Option<usize> {
+        self.station.as_ref().map(|station| station.zone)
+    }
+
     pub fn level_name(&self) -> &str {
         &self.names[self.level]
     }
@@ -139,9 +187,9 @@ impl Session {
         self.open_level(level, None)
     }
 
-    fn open_level(&mut self, level: usize, gate: Option<usize>) -> Result<()> {
-        let (scene, start) = self.library.load(&self.names[level])?;
-        self.camera = gate.and_then(|gate| scene.arrival(gate)).unwrap_or(start);
+    fn open_level(&mut self, level: usize, entrance: Option<Entrance>) -> Result<()> {
+        let (mut scene, start) = self.library.load(&self.names[level])?;
+        self.camera = entrance.and_then(|entrance| entrance.open(&mut scene)).unwrap_or(start);
         (self.level, self.scene) = (level, scene);
         self.walker = self.walker.as_ref().map(|_| Walker::new(&self.camera));
         self.arrived = true;
@@ -229,6 +277,10 @@ impl Session {
         let feet = [x, y, self.feet()];
         let robots = self.game.robot_places();
         for mover in &mut self.scene.movers {
+            // What leads nowhere stays closed.
+            if mover.gate.is_some_and(|gate| link(self.station.as_ref(), gate).is_none()) {
+                continue;
+            }
             if let Some(sound) = mover.update(feet, &robots, seconds) {
                 self.game.noises.push(Noise { sound, place: Some(mover.center) });
             }
@@ -259,18 +311,22 @@ impl Session {
 
     /// Goes to the next level if the player walks into a gate.
     fn pass_gate(&mut self) -> Result<()> {
-        let (Some(walker), Some(station)) = (&self.walker, &mut self.station) else {
-            return Ok(());
-        };
+        let Some(walker) = &self.walker else { return Ok(()) };
         let Some(gate) = self.scene.departure(self.camera.position, walker.feet) else {
             return Ok(());
         };
-        let zones = &station.world.zones;
-        let Some(&link) = zones[station.zone].gates.get(gate) else { return Ok(()) };
-        let next = zones.get(link.zone).context("a gate leads nowhere")?;
+        let Some(link) = link(self.station.as_ref(), gate) else { return Ok(()) };
+        let Some(station) = &mut self.station else { return Ok(()) };
+        let next = station.world.zones.get(link.zone).context("a gate leads nowhere")?;
+        let inward = self.scene.arrival(gate).map_or(self.camera.yaw, |view| view.yaw);
+        let entrance = Entrance {
+            gate: link.gate,
+            turn: self.camera.yaw - inward - PI,
+            pitch: self.camera.pitch,
+        };
         station.zone = link.zone;
         let level = position(&self.names, &next.level)?;
-        self.open_level(level, Some(link.gate))
+        self.open_level(level, Some(entrance))
     }
 
     /// Nothing is drawn darker than `min_light`.
