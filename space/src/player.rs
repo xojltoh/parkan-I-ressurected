@@ -1,6 +1,6 @@
 //! The player's ship: energy, damage, weapons and what it carries.
 
-use crate::class::GUN_POWER;
+use crate::class::{self, CLASSES, Class, GUN_POWER};
 use crate::flight::{BodyKind, EMBRYO, Event, FUEL, Flight, ITEMS, Owner, Target};
 use crate::random::Random;
 use crate::vector::{
@@ -12,7 +12,7 @@ pub const SYSTEMS: usize = 8;
 /// What a system is worth when it is whole.
 pub const WHOLE: i32 = 15;
 /// Systems at or below do not work well, and only a plant repairs them.
-const FAILING: i32 = 3;
+pub const FAILING: i32 = 3;
 const WORN: i32 = 5;
 pub const MAX_DRONES: u32 = 6;
 
@@ -22,9 +22,10 @@ pub mod system {
     pub const GUN: usize = 1;
     pub const RADAR: usize = 2;
     pub const ENGINE: usize = 3;
-    pub const HULL: usize = 4;
-    pub const LIFE: usize = 5;
-    pub const COMPUTER: usize = 6;
+    pub const LIFE: usize = 4;
+    pub const HULL: usize = 5;
+    pub const GYRO: usize = 6;
+    pub const COMPUTER: usize = 7;
 }
 
 // Items.
@@ -178,6 +179,14 @@ impl Player {
 
     pub fn drones(&self) -> u32 {
         self.items[FIRST_DRONE..FIRST_DRONE + DRONES].iter().sum()
+    }
+
+    /// The classes of the drones in the hold.
+    pub fn drones_held(&self) -> impl Iterator<Item = &'static Class> {
+        let counts = self.items[FIRST_DRONE..FIRST_DRONE + DRONES].iter();
+        counts
+            .zip(&CLASSES[class::FIRST_DRONE..])
+            .flat_map(|(&count, class)| (0..count).map(move |_| class))
     }
 
     /// Takes the simplest drone out of the hold.

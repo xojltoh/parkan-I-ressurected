@@ -261,7 +261,7 @@ fn all_levels_can_be_played_and_saved() -> Result<()> {
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn space_is_seen() -> Result<()> {
-    use crate::cockpit::{Cockpit, Displays};
+    use crate::cockpit::{Cockpit, Displays, Page};
     use crate::sky::Sky;
     use parkan_space::flight::{BodyKind, Event, Flight, Target};
     use parkan_space::random::Random;
@@ -275,10 +275,10 @@ fn space_is_seen() -> Result<()> {
     let cockpit = Cockpit::open(game, &Library::open(game)?, sky.palette())?;
     sky.enter(&map, &flight)?;
     let mut frame = Frame::new(960, 720);
-    let mut look = |name: &str, sky: &Sky, flight: &Flight| -> Result<usize> {
+    let mut look = |name: &str, sky: &Sky, flight: &Flight, page: Page| -> Result<usize> {
         sky.draw(&mut frame, flight, false);
         let lit = frame.pixels.iter().filter(|&&pixel| pixel != 0).count();
-        cockpit.draw(&mut frame, &map, flight, Displays::default());
+        cockpit.draw(&mut frame, &map, flight, Displays { page, back: false });
         cockpit.say(&mut frame, &[name]);
         if flight.player.is_dead() {
             cockpit.dead(&mut frame);
@@ -288,7 +288,7 @@ fn space_is_seen() -> Result<()> {
         }
         Ok(lit)
     };
-    look("start", &sky, &flight)?;
+    look("start", &sky, &flight, Page::Flight)?;
     let bodies = flight.bodies.clone();
     for (i, body) in bodies.iter().enumerate() {
         let aside = if body.kind == BodyKind::Star { [0.0, 0.3, -1.0] } else { [0.5, 0.2, -1.0] };
@@ -296,7 +296,11 @@ fn space_is_seen() -> Result<()> {
         flight.player.position = add(body.position, scale(way, body.radius * 5.0));
         flight.player.frame = Axes::default().facing(scale(way, -1.0));
         flight.player.target = Some(Target::Body(i));
-        assert!(look(&format!("body{i}"), &sky, &flight)? > 20_000, "{:?}", body.kind);
+        assert!(
+            look(&format!("body{i}"), &sky, &flight, Page::Flight)? > 20_000,
+            "{:?}",
+            body.kind
+        );
     }
     let ship = flight.ships.values().next().context("no ships")?.clone();
     flight.ships.clear();
@@ -315,7 +319,15 @@ fn space_is_seen() -> Result<()> {
     flight.events = vec![Event::Explosion(place, 30.0, 3)];
     sky.follow(&flight);
     flight.tick += 6;
-    assert!(look("ships", &sky, &flight)? > 20_000);
+    assert!(look("ships", &sky, &flight, Page::Flight)? > 20_000);
+    flight.player.systems[2] = 0;
+    for class in 0..parkan_space::class::CLASSES.len() as u32 {
+        flight.player.target = Some(Target::Ship(class));
+        let ship = flight.ships.get_mut(&class).context("no such ship")?;
+        ship.damage = 1 << (class % 6);
+        let page = [Page::Flight, Page::Damage, Page::Hold(0)][class as usize % 3];
+        look(&format!("class{class}"), &sky, &flight, page)?;
+    }
     Ok(())
 }
 

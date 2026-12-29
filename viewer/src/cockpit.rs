@@ -1,7 +1,8 @@
 //! The instruments of the player's ship.
 
-use crate::hud::{GREEN, RED, SCREEN, WHITE, centered, fill, font, paint, sprite, text};
-use crate::library::{Library, open_archive};
+use crate::display::{self, Screens};
+use crate::hud::{GREEN, RED, WHITE, centered, dot, font, paint, sprite};
+use crate::library::{Library, is_russian, open_archive};
 use crate::render::Frame;
 use anyhow::Result;
 use parkan_formats::font::Font;
@@ -9,50 +10,63 @@ use parkan_formats::image::Palette;
 use parkan_formats::sprite::Sprite;
 use parkan_formats::starmap::StarMap;
 use parkan_space::class::CLASSES;
-use parkan_space::flight::{FUEL, Flight, HATE, Role, Target};
+use parkan_space::flight::{BodyKind, FUEL, Flight, HATE, Role, Target};
 use parkan_space::names;
-use parkan_space::player::{self, WHOLE};
+use parkan_space::player::Player;
 use parkan_space::vector::{Vector, distance, length, scale, subtract};
 use std::path::Path;
 
 const AMBER: u32 = 0x00f0_b040;
 const BLUE: u32 = 0x0070_90ff;
-const DIM: u32 = 0x0040_5048;
-/// The window: rows above and below belong to the cockpit.
-const VIEW: [usize; 2] = [62, 306];
 const MIDDLE: [f64; 2] = [320.0, 186.0];
 /// Pixels at a distance of one.
 const FOCAL: f64 = 320.0;
-const LEFT: usize = 26;
-const RIGHT: usize = 466;
-const TOP: usize = 326;
-const LINE: usize = 13;
 const RADAR: [f64; 2] = [320.0, 397.0];
 const RADAR_RADIUS: f64 = 68.0;
 /// How flat the plane of the ship looks in the radar.
 const FLAT: f64 = 0.36;
-const SYSTEM_NAMES: [&str; player::SYSTEMS] =
-    ["SHIELD", "GUN", "RADAR", "ENGINE", "HULL", "LIFE", "COMPUTER", "GYRO"];
 
 pub struct Cockpit {
     cabin: Sprite,
+    screens: Screens,
     palette: Palette,
     small: Font,
     large: Font,
 }
 
-/// What the displays show beside the usual.
+/// What the left display shows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Page {
+    #[default]
+    Flight,
+    Damage,
+    /// One of the lists of what is aboard.
+    Hold(usize),
+}
+
+impl Page {
+    pub fn next(self, player: &Player) -> Self {
+        let next = match self {
+            Self::Flight => return Self::Damage,
+            Self::Damage => 0,
+            Self::Hold(page) => page + 1,
+        };
+        if next < display::hold_pages(player) { Self::Hold(next) } else { Self::Flight }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Displays {
-    /// Damage instead of the state of flight.
-    pub damage: bool,
+    pub page: Page,
     pub back: bool,
 }
 
 impl Cockpit {
     pub fn open(game: &Path, library: &Library, palette: &Palette) -> Result<Self> {
+        let pictures = open_archive(game, "SPACE.LIB")?;
         Ok(Self {
-            cabin: sprite(&open_archive(game, "SPACE.LIB")?, "KABINA.NGB")?,
+            cabin: sprite(&pictures, "KABINA.NGB")?,
+            screens: Screens::open(&pictures, is_russian(game)?)?,
             palette: palette.clone(),
             small: font(&open_archive(game, "TOOLS.LIB")?, "SMALL.NFT")?,
             large: font(&library.system, "MEDIUM.NFT")?,
@@ -64,16 +78,16 @@ impl Cockpit {
             Self::mark_target(frame, flight);
         }
         paint(frame, &self.cabin, &self.palette);
-        darken(frame);
+        let palette = &self.palette;
+        self.screens.panel(frame, palette, &flight.player);
+        self.screens.backs(frame, palette);
         Self::radar(frame, flight);
-        if displays.damage {
-            self.damage(frame, flight);
-        } else {
-            self.state(frame, flight);
+        match displays.page {
+            Page::Flight => self.state(frame, map, flight),
+            Page::Damage => self.screens.own_ship(frame, palette, &flight.player),
+            Page::Hold(page) => display::hold(frame, &self.small, &flight.player, page),
         }
         self.target(frame, map, flight);
-        let place = format!("{}  {}", names::system(map, flight.system), clock(flight.time));
-        centered(frame, &self.small, 28, GREEN, &place);
     }
 
     pub fn palette(&self) -> &Palette {
@@ -91,85 +105,54 @@ impl Cockpit {
         centered(frame, &self.small, 190, WHITE, "F9: LOAD   ENTER: START AGAIN");
     }
 
-    fn state(&self, frame: &mut Frame, flight: &Flight) {
+    fn state(&self, frame: &mut Frame, map: &StarMap, flight: &Flight) {
         let player = &flight.player;
         let items = &player.items;
         let missile = names::ITEM_LIST[player.missile].name.trim_start_matches("MISSILE ");
-        let lines = [
+        let mut lines = vec![
+            (WHITE, names::system(map, flight.system)),
+            (WHITE, clock(flight.time)),
             (GREEN, format!("SPEED {} OF {}", player.speed, player.throttle)),
             (GREEN, format!("FUEL {}", items[FUEL])),
             (GREEN, format!("{missile}: {}", items[player.missile])),
             (GREEN, format!("DRONES {}", player.drones())),
         ];
+        if player.autopilot {
+            lines.push((AMBER, "AUTOPILOT".to_owned()));
+        }
         for (i, (color, line)) in lines.iter().enumerate() {
-            text(frame, &self.small, [LEFT, TOP + i * LINE], *color, line);
-        }
-        let [shield, gun, radar, engine] = player.energy();
-        let bars = [
-            ("SHIELD", player.shield, shield, BLUE),
-            ("GUN", player.charge, gun, AMBER),
-            ("RADAR", radar, radar, GREEN),
-            ("ENGINE", engine, engine, GREEN),
-        ];
-        for (i, (name, value, most, color)) in bars.into_iter().enumerate() {
-            let y = TOP + (i + lines.len()) * LINE + 6;
-            text(frame, &self.small, [LEFT, y], WHITE, name);
-            bar(frame, [LEFT + 58, y + 2], [value, most], color);
-        }
-    }
-
-    fn damage(&self, frame: &mut Frame, flight: &Flight) {
-        for (i, (name, value)) in SYSTEM_NAMES.iter().zip(flight.player.systems).enumerate() {
-            let y = TOP + i * LINE;
-            let color = match value {
-                ..=3 => RED,
-                4..=9 => AMBER,
-                _ => GREEN,
-            };
-            text(frame, &self.small, [LEFT, y], color, name);
-            bar(frame, [LEFT + 70, y + 2], [value, WHOLE * 2], color);
+            display::left(frame, &self.small, i, *color, line);
         }
     }
 
     fn target(&self, frame: &mut Frame, map: &StarMap, flight: &Flight) {
-        let mut lines = Vec::new();
-        let away = flight
-            .player
-            .target
-            .and_then(|target| flight.place(target))
-            .map(|place| distance(place, flight.player.position));
+        let say = |frame: &mut Frame, line, color, words: &str| {
+            display::right(frame, &self.small, line, color, words);
+        };
         match flight.player.target {
             Some(Target::Ship(id)) if flight.ships.contains_key(&id) => {
                 let ship = &flight.ships[&id];
-                let class = &CLASSES[ship.class];
+                self.screens.other_ship(frame, &self.palette, ship);
+                let clan = names::CLAN_NAMES[usize::from(ship.clan)];
                 let color = attitude(flight, ship.clan, ship.role);
-                lines.push((color, class.name.to_owned()));
-                lines.push((color, names::CLAN_NAMES[usize::from(ship.clan)].to_owned()));
-                lines.push((WHITE, format!("HULL {} OF {}", ship.hull, class.hull)));
-                lines.push((WHITE, format!("SPEED {}", ship.speed)));
+                let away = distance(ship.position, flight.player.position);
+                let words = format!("{clan} {} {away:.0}", CLASSES[ship.class].name);
+                display::caption(frame, &self.small, color, &words);
             }
             Some(Target::Body(body)) if body < flight.bodies.len() => {
                 let body = &flight.bodies[body];
-                lines.push((GREEN, names::body(map, body)));
-                if let parkan_space::flight::BodyKind::Planet(planet) = body.kind {
+                if let BodyKind::Planet(planet) = body.kind {
                     let planet = &map.planets[planet];
+                    self.screens.planet(frame, &self.palette, planet);
                     let clan = names::CLAN_NAMES[usize::from(planet.clan)];
-                    lines.push((attitude(flight, planet.clan, Role::Guard), clan.to_owned()));
-                    lines.push((WHITE, format!("MINERALS {}", planet.minerals)));
-                    lines.push((WHITE, format!("ORGANIC {}", planet.organic)));
-                    lines.push((WHITE, format!("MINE {}  PLANT {}", planet.mine, planet.plant)));
+                    say(frame, 1, attitude(flight, planet.clan, Role::Guard), clan);
+                    say(frame, 6, WHITE, &format!("MINE {}  PLANT {}", planet.mine, planet.plant));
                 }
+                say(frame, 0, GREEN, &names::body(map, body));
+                let away = distance(body.position, flight.player.position);
+                say(frame, display::LINES - 1, WHITE, &format!("DISTANCE {away:.0}"));
             }
-            _ => lines.push((DIM, "NO TARGET".to_owned())),
-        }
-        if let Some(away) = away {
-            lines.push((WHITE, format!("DISTANCE {away:.0}")));
-        }
-        if flight.player.autopilot {
-            lines.push((AMBER, "AUTOPILOT".to_owned()));
-        }
-        for (i, (color, line)) in lines.iter().enumerate() {
-            text(frame, &self.small, [RIGHT, TOP + i * LINE], *color, line);
+            _ => say(frame, 0, WHITE, "NO TARGET"),
         }
     }
 
@@ -259,31 +242,25 @@ pub fn clock(time: u64) -> String {
     format!("DAY {}  {:02}:{:02}:{:02}", hours / 24, hours % 24, minutes % 60, time % 60)
 }
 
-/// The displays are dark behind their text.
-fn darken(frame: &mut Frame) {
-    for x in (LEFT - 8..LEFT + 146).chain(RIGHT - 8..RIGHT + 146) {
-        (VIEW[1] + 14..450).for_each(|y| fill(frame, [x, y], 0x000c_1410));
-    }
-}
-
-fn bar(frame: &mut Frame, [x, y]: [usize; 2], [value, most]: [i32; 2], color: u32) {
-    // Two for each unit, as there are 40 at most.
-    for i in 0..usize::try_from(most * 2).unwrap_or(0).min(80) {
-        let color = if i < usize::try_from(value * 2).unwrap_or(0) { color } else { DIM };
-        (0..5).for_each(|row| fill(frame, [x + i, y + row], color));
-    }
-}
-
-/// A pixel of the original screen, if it is there.
-fn dot(frame: &mut Frame, at: [f64; 2], color: u32) {
-    if at.iter().zip(SCREEN).all(|(&at, side)| (0.0..side as f64).contains(&at)) {
-        fill(frame, at.map(|at| at as usize), color);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_of_the_left_display() {
+        let mut player = Player::default();
+        // Five kinds of things.
+        let pages = [Page::Damage, Page::Hold(0), Page::Flight];
+        let mut page = Page::default();
+        for expected in pages {
+            page = page.next(&player);
+            assert_eq!(page, expected);
+        }
+        player.items.fill(1);
+        assert_eq!(Page::Hold(0).next(&player), Page::Hold(1));
+        player.items.fill(0);
+        assert_eq!(Page::Damage.next(&player), Page::Flight);
+    }
 
     #[test]
     fn time_is_readable() {

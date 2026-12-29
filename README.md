@@ -38,7 +38,7 @@ which leads to the jumper, and that to other stars (M). Fuel is money.
 | Tab, Z, V | target ship, next, planet | A | autopilot |
 | D | dock at a ship | C | pay what a ship asks |
 | I, O | drone out, back | M, N | star map, notes |
-| 0 S B G F E H P R | share out energy | F1, Backspace | damage, look back |
+| 0 S B G F E H P R | share out energy | F1, Backspace | next page of the left display, look back |
 
 | On foot | | | |
 |---|---|---|---|

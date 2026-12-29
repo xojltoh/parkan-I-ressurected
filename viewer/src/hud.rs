@@ -183,6 +183,13 @@ pub fn scaled(at: usize, full: usize, axis: usize) -> std::ops::Range<usize> {
     edge(at)..edge(at + 1)
 }
 
+/// A pixel of the original screen, if it is there.
+pub fn dot(frame: &mut Frame, at: [f64; 2], color: u32) {
+    if at.iter().zip(SCREEN).all(|(&at, side)| (0.0..side as f64).contains(&at)) {
+        fill(frame, at.map(|at| at as usize), color);
+    }
+}
+
 pub fn fill(frame: &mut Frame, [x, y]: [usize; 2], color: u32) {
     for y in scaled(y, frame.height, 1) {
         for x in scaled(x, frame.width, 0) {

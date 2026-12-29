@@ -72,7 +72,7 @@ pub const HELP: [&str; 16] = [
     "D, /: DOCK     TO LAND, FLY INTO A PLANET SLOWLY",
     "C: PAY WHAT THE SHIP ASKS",
     "N: NOTES     M: STAR MAP     BACKSPACE: LOOK BACK",
-    "F1: DAMAGE     F5, F9: SAVE, LOAD     K: MUSIC",
+    "F1: DISPLAY    F5, F9: SAVE, LOAD     K: MUSIC",
     "ENERGY: 0 ALL  S SHIELD  G GUN  B BOTH  E ENGINE",
     "F SHIELD+ENGINE  H GUN+RADAR  P RADAR+ENGINE  R RADAR",
     "",
@@ -531,7 +531,9 @@ impl Voyage {
             }
             KeyCode::KeyA => self.toggle_autopilot(),
             KeyCode::Backspace => self.displays.back = !self.displays.back,
-            KeyCode::F1 => self.displays.damage = !self.displays.damage,
+            KeyCode::F1 => {
+                self.displays.page = self.displays.page.next(&campaign.flight.player);
+            }
             KeyCode::Tab | KeyCode::ControlLeft | KeyCode::KeyZ => {
                 campaign.choose_target(key == KeyCode::KeyZ);
                 self.sounds.push(("MARK.WAV", 0.6));
