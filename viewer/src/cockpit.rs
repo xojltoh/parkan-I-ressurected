@@ -1,5 +1,6 @@
 //! The instruments of the player's ship.
 
+use crate::controls::{self, Controls, Signs};
 use crate::display::{self, Screens};
 use crate::hud::{GREEN, RED, WHITE, centered, dot, font, paint, sprite};
 use crate::library::{Library, is_russian, open_archive};
@@ -29,6 +30,7 @@ const FLAT: f64 = 0.36;
 pub struct Cockpit {
     cabin: Sprite,
     screens: Screens,
+    controls: Controls,
     palette: Palette,
     small: Font,
     large: Font,
@@ -40,6 +42,8 @@ pub enum Page {
     #[default]
     Flight,
     Damage,
+    /// What can be chosen with the mouse.
+    Menu,
     /// One of the lists of what is aboard.
     Hold(usize),
 }
@@ -47,6 +51,7 @@ pub enum Page {
 impl Page {
     pub fn next(self, player: &Player) -> Self {
         let next = match self {
+            Self::Menu => return Self::Flight,
             Self::Flight => return Self::Damage,
             Self::Damage => 0,
             Self::Hold(page) => page + 1,
@@ -58,7 +63,11 @@ impl Page {
 #[derive(Clone, Copy, Default)]
 pub struct Displays {
     pub page: Page,
-    pub back: bool,
+    pub signs: Signs,
+    /// Nothing but space is seen.
+    pub is_open: bool,
+    /// Where the mouse is, while it does not turn the ship.
+    pub pointer: Option<[usize; 2]>,
 }
 
 impl Cockpit {
@@ -67,6 +76,7 @@ impl Cockpit {
         Ok(Self {
             cabin: sprite(&pictures, "KABINA.NGB")?,
             screens: Screens::open(&pictures, is_russian(game)?)?,
+            controls: Controls::open(&pictures, &open_archive(game, "PICTOS.LIB")?)?,
             palette: palette.clone(),
             small: font(&open_archive(game, "TOOLS.LIB")?, "SMALL.NFT")?,
             large: font(&library.system, "MEDIUM.NFT")?,
@@ -74,8 +84,11 @@ impl Cockpit {
     }
 
     pub fn draw(&self, frame: &mut Frame, map: &StarMap, flight: &Flight, displays: Displays) {
-        if !displays.back {
+        if !displays.signs.looks_back {
             Self::mark_target(frame, flight);
+        }
+        if displays.is_open {
+            return;
         }
         paint(frame, &self.cabin, &self.palette);
         let palette = &self.palette;
@@ -84,14 +97,24 @@ impl Cockpit {
         Self::radar(frame, flight);
         match displays.page {
             Page::Flight => self.state(frame, map, flight),
+            Page::Menu => self.controls.menu(frame, palette, flight.tick, displays.pointer),
             Page::Damage => self.screens.own_ship(frame, palette, &flight.player),
             Page::Hold(page) => display::hold(frame, &self.small, &flight.player, page),
         }
         self.target(frame, map, flight);
+        self.controls.icons(frame, palette, flight, displays.signs);
+        Controls::gauge(frame, palette, &flight.player);
     }
 
     pub fn palette(&self) -> &Palette {
         &self.palette
+    }
+
+    /// Says what the mouse points at.
+    pub fn hint(&self, frame: &mut Frame, displays: Displays) {
+        if let Some(at) = displays.pointer {
+            controls::hint(frame, &self.small, at, displays.page == Page::Menu);
+        }
     }
 
     pub fn say(&self, frame: &mut Frame, lines: &[&str]) {

@@ -31,6 +31,8 @@ pub enum Place {
     Planet(usize, usize),
     Moon(usize, usize),
     Ship(ShipId),
+    /// The player's own ship.
+    Parkan,
 }
 
 /// What only one place has.
@@ -309,6 +311,23 @@ impl Campaign {
         })
     }
 
+    /// Leaves the cockpit for the room behind it.
+    pub fn go_inside(&mut self) -> Stay {
+        Stay {
+            place: Place::Parkan,
+            world: "PARKAN".to_owned(),
+            clan: PARKAN,
+            own: true,
+            robots: 0,
+            finds: Vec::new(),
+            news: self.services(),
+            prices: [0; ITEMS],
+            pays: [0; ITEMS],
+            mission: None,
+            secret: None,
+        }
+    }
+
     /// Back to the ship, after what happened below.
     pub fn leave(&mut self, stay: &Stay, deeds: &Deeds) {
         if let Some(relation) = self.flight.relations.get_mut(usize::from(stay.clan)) {
@@ -353,6 +372,7 @@ impl Campaign {
                 }
                 self.flight.undock(id);
             }
+            Place::Parkan => {}
         }
         self.use_finds();
     }
@@ -466,7 +486,7 @@ impl Campaign {
     /// What robots talk about; nothing in a ship.
     pub fn topics(&self, stay: &Stay) -> Option<Vec<Topic>> {
         let number = match stay.place {
-            Place::Ship(_) => return None,
+            Place::Ship(_) | Place::Parkan => return None,
             Place::Moon(..) => return Some(Vec::new()),
             Place::Planet(_, number) => number,
         };

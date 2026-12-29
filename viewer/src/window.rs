@@ -241,7 +241,7 @@ impl App {
 
     /// The mouse is free while there is something to point at.
     fn hold_mouse(&mut self) {
-        let holds = !self.paused && !self.voyage.as_ref().is_some_and(Voyage::has_page);
+        let holds = !self.paused && !self.voyage.as_ref().is_some_and(Voyage::is_pointing);
         if let Some(surface) = &self.surface
             && self.holds_mouse != holds
         {
@@ -255,7 +255,7 @@ impl App {
             if let Some(choice) = self.menu.click(self.pointer) {
                 return self.choose(event_loop, choice);
             }
-        } else if let Some(voyage) = self.voyage.as_mut().filter(|voyage| voyage.has_page()) {
+        } else if let Some(voyage) = self.voyage.as_mut().filter(|voyage| voyage.is_pointing()) {
             return voyage.click(&mut self.session);
         } else {
             self.firing = true;
@@ -338,6 +338,7 @@ impl App {
 
     fn advance_games(&mut self, seconds: f32) -> Result<()> {
         if let Some(voyage) = &mut self.voyage {
+            voyage.is_firing = self.firing && voyage.is_in_space() && !voyage.is_pointing();
             voyage.advance(&mut self.session, &self.keys, seconds)?;
             if voyage.has_page() || voyage.is_in_space() || voyage.films.is_showing() {
                 return Ok(());
@@ -506,6 +507,15 @@ impl ApplicationHandler for App {
                 let result = self.click(event_loop);
                 self.check(event_loop, result);
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } if !self.paused => {
+                if let Some(voyage) = &mut self.voyage {
+                    voyage.click_right();
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => self.point(position.x, position.y),
             WindowEvent::MouseWheel { delta, .. } if !self.paused => {
                 let up = match delta {
@@ -537,7 +547,7 @@ impl ApplicationHandler for App {
             && !self.paused
         {
             match self.voyage.as_mut().filter(|voyage| voyage.is_in_space() || voyage.has_page()) {
-                Some(voyage) if voyage.has_page() => {}
+                Some(voyage) if voyage.is_pointing() => {}
                 Some(voyage) => voyage.turn(x, y),
                 None => self.session.turn(-x as f32 * SENSITIVITY, -y as f32 * SENSITIVITY),
             }

@@ -2,8 +2,10 @@
 //! Knows nothing of windows, like the indoor game.
 
 mod computer;
+mod mouse;
 
 use crate::cockpit::{Cockpit, Displays, clock};
+use crate::controls::Signs;
 use crate::face::{Faces, Speaker};
 use crate::film::Projector;
 use crate::game::Tone;
@@ -66,7 +68,7 @@ const THE_END: &str = "THE SHIELD OF ARGUS IS DOWN. THE FLEET OF THE EMPIRE ENTE
 /// The computer warns of systems in this state.
 const POOR: i32 = 4;
 
-pub const HELP: [&str; 16] = [
+pub const HELP: [&str; 17] = [
     "ARROWS, MOUSE: TURN     PAGE UP, HOME: ROLL",
     "+ -: SPEED     X, *: BOOST     SPACE: FIRE",
     "ENTER: MISSILE     W: OTHER MISSILE     SHIFT: MINE",
@@ -75,6 +77,7 @@ pub const HELP: [&str; 16] = [
     "D, /: DOCK     TO LAND, FLY INTO A PLANET SLOWLY",
     "C: PAY WHAT THE SHIP ASKS",
     "N: NOTES     M: STAR MAP     BACKSPACE: LOOK BACK",
+    "RIGHT BUTTON: FREE THE MOUSE FOR THE COCKPIT     F2: ONLY SPACE",
     "F1: DISPLAY    F5, F9: SAVE, LOAD     K: MUSIC",
     "ENERGY: 0 ALL  S SHIELD  G GUN  B BOTH  E ENGINE",
     "F SHIELD+ENGINE  H GUN+RADAR  P RADAR+ENGINE  R RADAR",
@@ -109,7 +112,7 @@ impl State {
                     && match stay.place {
                         Place::Planet(_, planet) => planet < map.planets.len(),
                         Place::Moon(_, moon) => moon < map.satellites.len(),
-                        Place::Ship(_) => true,
+                        Place::Ship(_) | Place::Parkan => true,
                     }
             })
     }
@@ -171,13 +174,17 @@ pub struct Voyage {
     /// Seconds since the last jump, as long as its flash is seen.
     flash: Option<f32>,
     pointer: Option<[usize; 2]>,
+    /// The mouse points at things in the cockpit instead of turning the ship.
+    is_pointing: bool,
+    /// Whether the button of the mouse is held to shoot.
+    pub is_firing: bool,
     /// What the last pilot said.
     heard: String,
     small: Font,
     large: Font,
     page: Option<Page>,
     terminal: Terminal,
-    displays: Displays,
+    pub displays: Displays,
     messages: VecDeque<(String, f32)>,
     /// What was pressed since the last tick.
     pressed: Controls,
@@ -218,6 +225,8 @@ impl Voyage {
             stars,
             flash: None,
             pointer: None,
+            is_pointing: false,
+            is_firing: false,
             heard: String::new(),
             terminal: Terminal::open(folder, &session.library)?,
             displays: Displays::default(),
@@ -284,11 +293,6 @@ impl Voyage {
         }
     }
 
-    /// Turns the ship to the right and down.
-    pub fn turn(&mut self, right: f64, down: f64) {
-        self.mouse = [self.mouse[0] + right * MOUSE, self.mouse[1] + down * MOUSE];
-    }
-
     fn controls(&mut self, held: &HashSet<KeyCode>) -> Controls {
         let is_held = |keys: &[KeyCode]| keys.iter().any(|key| held.contains(key));
         let axis = |more: &[KeyCode], less: &[KeyCode]| {
@@ -313,7 +317,7 @@ impl Voyage {
             turn,
             faster: if pressed.faster == 0 { faster } else { pressed.faster },
             boost: is_held(&[KeyCode::KeyX, KeyCode::NumpadMultiply]),
-            fire: is_held(&[KeyCode::Space]),
+            fire: self.is_firing || is_held(&[KeyCode::Space]),
             ..pressed
         }
     }
@@ -414,7 +418,9 @@ impl Voyage {
         let topics = self.state.campaign.topics(&stay);
         session.game.speech = Speech::open(&self.folder, stay.clan, topics.as_deref())?;
         let name = self.name(&stay);
-        session.game.say(format!("{name}. THE COMPUTER IS FURTHER INSIDE"));
+        let is_near = stay.place == Place::Parkan;
+        let way = if is_near { "NEAR" } else { "FURTHER INSIDE" };
+        session.game.say(format!("{name}. THE COMPUTER IS {way}"));
         let film = self.arrival_film(&stay);
         self.films.show(film.into_iter().chain(["OUTDOOR.NAV".to_owned()]));
         self.state.stay = Some(stay);
@@ -426,6 +432,7 @@ impl Voyage {
             Place::Planet(body, _) | Place::Moon(body, _) => {
                 Some(format!("LAND{:02}.NAV", self.scenery(body)?))
             }
+            Place::Parkan => None,
             // Its class is part of the name of the level.
             Place::Ship(_) => {
                 let class: usize = stay.world.strip_prefix("SHIP")?.parse().ok()?;
@@ -447,6 +454,7 @@ impl Voyage {
                 let body = campaign.flight.bodies.get(body);
                 body.map_or_else(String::new, |body| names::body(&campaign.map, body))
             }
+            Place::Parkan => "PARKAN".to_owned(),
             Place::Ship(_) => {
                 format!("SHIP OF CLAN {}", names::CLAN_NAMES[usize::from(stay.clan)])
             }
@@ -459,7 +467,7 @@ impl Voyage {
         self.page = None;
         let scenery = match stay.place {
             Place::Planet(body, _) | Place::Moon(body, _) => self.scenery(body),
-            Place::Ship(_) => None,
+            Place::Ship(_) | Place::Parkan => None,
         };
         // The last two places have no film of a take-off.
         let film = scenery.filter(|&number| number < 18);
@@ -543,10 +551,11 @@ impl Voyage {
             }
             KeyCode::KeyA => self.toggle_autopilot(),
             KeyCode::Backspace => {
-                self.displays.back = !self.displays.back;
-                let is_back = self.displays.back;
+                self.displays.signs.looks_back = !self.displays.signs.looks_back;
+                let is_back = self.displays.signs.looks_back;
                 self.sounds.push(if is_back { voice::LOOKS_BACK } else { voice::LOOKS_AHEAD });
             }
+            KeyCode::F2 => self.displays.is_open = !self.displays.is_open,
             KeyCode::F1 => {
                 self.displays.page = self.displays.page.next(&campaign.flight.player);
             }
@@ -636,7 +645,11 @@ impl Voyage {
         self.films.draw(frame);
         if self.films.is_in_cockpit() {
             let campaign = &self.state.campaign;
-            let displays = Displays { back: true, ..self.displays };
+            let displays = Displays {
+                signs: Signs { looks_back: true, ..Signs::default() },
+                is_open: false,
+                ..self.displays
+            };
             self.cockpit.draw(frame, &campaign.map, &campaign.flight, displays);
         }
     }
@@ -644,16 +657,17 @@ impl Voyage {
     /// Everything seen in space.
     pub fn draw_space(&self, frame: &mut Frame) {
         let flight = &self.state.campaign.flight;
-        self.sky.draw(frame, flight, self.displays.back);
+        self.sky.draw(frame, flight, self.displays.signs.looks_back);
         if let Some(age) = self.flash {
             self.stars.flash(frame, age, self.cockpit.palette());
         }
-        self.cockpit.draw(frame, &self.state.campaign.map, flight, self.displays);
+        self.cockpit.draw(frame, &self.state.campaign.map, flight, self.displays());
         if let Some(speaker) = &self.speaker {
             self.faces.draw(frame, speaker, &self.small, self.cockpit.palette());
         }
         let lines = self.messages.iter().flat_map(|(message, _)| wrap(message)).collect::<Vec<_>>();
         self.cockpit.say(frame, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+        self.cockpit.hint(frame, self.displays());
         if self.is_over() {
             self.cockpit.dead(frame);
         }

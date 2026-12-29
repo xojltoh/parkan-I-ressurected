@@ -30,15 +30,19 @@ You begin near a planet. To land, choose it with V, let the autopilot (A)
 bring you near, and fly into it. Ships in orbit sell information (Tab, C),
 which leads to the jumper, and that to other stars (M). Fuel is money. In a
 fight, shoot at the amber mark: that is where the target will be.
+Everything in the cockpit can also be clicked: the right button frees the mouse,
+and a click in the window steers again. The menu of the left display leads
+inside your own ship, too.
 
 | In space | | | |
 |---|---|---|---|
 | Arrows, mouse | turn | Page Up, Home | roll |
-| + -, X | speed, boost | Space | fire |
+| + -, X | speed, boost | Space, left button | fire |
 | Enter, W | missile, other kind | Shift | mine |
 | Tab, Z, V | target ship, next, planet | A | autopilot |
 | D | dock at a ship | C | pay what a ship asks |
 | I, O | drone out, back | M, N | star map, notes |
+| Right button | free the mouse, menu | F2 | hide the cockpit |
 | 0 S B G F E H P R | share out energy | F1, Backspace | next page of the left display, look back |
 
 | On foot | | | |

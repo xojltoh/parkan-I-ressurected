@@ -5,6 +5,7 @@
 
 mod assets;
 mod cockpit;
+mod controls;
 mod display;
 mod face;
 mod film;

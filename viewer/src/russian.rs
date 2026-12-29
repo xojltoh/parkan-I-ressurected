@@ -25,6 +25,11 @@ pub fn shown(text: &str) -> Cow<'_, str> {
     }
 }
 
+#[cfg(test)]
+pub fn has(text: &str) -> bool {
+    translate(text, DEPTH).is_some()
+}
+
 fn translate(text: &str, depth: usize) -> Option<String> {
     TEXTS.iter().find_map(|(english, russian)| {
         let parts = parts(english, text)?;
@@ -344,6 +349,37 @@ const TEXTS: &[(&str, &str)] = &[
     ("F SHIELD+ENGINE  H GUN+RADAR  P RADAR+ENGINE  R RADAR", "F защита+двигатель  H пушка+радар  P радар+двигатель  R радар"),
     ("ON FOOT: W A S D, MOUSE, SPACE, SHIFT, 1 2 3 4", "Пешком: W A S D, мышь, пробел, SHIFT, 1 2 3 4"),
     ("E: COMPUTER, OR BACK TO THE SHIP WHERE YOU CAME IN", "E: компьютер, или на корабль там, где вы вошли"),
+    ("RIGHT BUTTON: FREE THE MOUSE FOR THE COCKPIT     F2: ONLY SPACE", "Правая кнопка: курсор для кабины     F2: только космос"),
+    ("{}. THE COMPUTER IS NEAR", "{}. Компьютер рядом"),
+    ("CLICK TO STEER", "Щелкните, чтобы управлять"),
+    ("PARKAN. {}", "ПАРКАН. {}"),
+    // What can be clicked.
+    ("LAUNCH DRONE VS MARKED TARGET", "Запуск Дрона против помеченной цели"),
+    ("RETURN DRONES", "Возврат Дронов"),
+    ("DAMAGE/REPAIR INDICATOR", "Индикатор Повреждений/Ремонта"),
+    ("ENERGY ON SHIELD", "Энергия на ЗАЩИТУ"),
+    ("ENERGY ON SHIELD + GUN", "Энергия на ЗАЩИТУ и ПУШКИ"),
+    ("ENERGY ON GUN", "Энергия на ПУШКИ"),
+    ("ENERGY ON SHIELD + ENGINE", "Энергия на ЗАЩИТУ и ДВИГАТЕЛЬ"),
+    ("ENERGY ON ENGINE", "Энергия на ДВИГАТЕЛЬ"),
+    ("ENERGY ON ENGINE + RADAR", "Энергия на ДВИГАТЕЛЬ и РАДАР"),
+    ("ENERGY ON RADAR", "Энергия на РАДАР"),
+    ("ENERGY ON RADAR + GUN", "Энергия на РАДАР и ПУШКИ"),
+    ("ENERGY DISTRIBUTOR", "Распределение Энергии"),
+    ("THE SPEED OF PARKAN", "Скорость ПАРКАНА"),
+    ("BACK/FRONT VIEW", "Задний/Передний вид"),
+    ("AUTOPILOT ON/OFF", "Автопилот ВКЛ/ВЫКЛ"),
+    ("MISSILE SWITCH: RM1004", "Переключение Ракет: RM1004"),
+    ("MISSILE SWITCH: RM1606", "Переключение Ракет: RM1606"),
+    ("DOCKING", "Стыковка"),
+    ("MESSAGES", "Просмотр сообщений"),
+    ("CONNECTION: PAY WHAT IS ASKED", "Связь: заплатить, сколько просят"),
+    ("INVENTORY", "Инвентарь"),
+    ("NAVIGATION", "Навигация"),
+    ("PLANETS", "Планеты"),
+    ("DAMAGE", "Повреждения"),
+    ("TRACKING", "Сканер Цели"),
+    ("GO INSIDE PARKAN", "Выход из Рубки"),
     // Lists, after everything else.
     ("REPAIR: {}; {}", "ремонт - {}; {}"),
     ("MISSILES: {}; {}", "ракеты - {}; {}"),

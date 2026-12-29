@@ -41,34 +41,6 @@ impl Voyage {
         self.page = Some(Page::Computer(Use { is_ours, place, before: None, transformed: 0 }));
     }
 
-    /// The mouse was moved to a place on the screen of the original.
-    pub fn point(&mut self, mouse: [usize; 2]) {
-        if let Some(Page::Computer(computer)) = &mut self.page {
-            computer.place.mouse = Some(mouse);
-        }
-        self.pointer = Some(mouse);
-    }
-
-    pub fn click(&mut self, session: &mut Session) -> Result<()> {
-        if let (Some(Page::Chart(chart)), Some(mouse)) = (&mut self.page, self.pointer) {
-            // The first click chooses a star, the second one jumps.
-            return match chart.at(mouse) {
-                Some(star) if star == chart.cursor => self.jump(star),
-                Some(star) => {
-                    chart.cursor = star;
-                    Ok(())
-                }
-                None => Ok(()),
-            };
-        }
-        let Some(Page::Computer(computer)) = &self.page else { return Ok(()) };
-        let content = self.content(computer, session);
-        match self.terminal.action(&computer.place, &content) {
-            Some(action) => self.act(session, action),
-            None => Ok(()),
-        }
-    }
-
     pub(super) fn press_in_computer(&mut self, session: &mut Session, key: KeyCode) -> Result<()> {
         let Some(Page::Computer(computer)) = &self.page else { return Ok(()) };
         let content = self.content(computer, session);
@@ -98,7 +70,7 @@ impl Voyage {
         action.map_or(Ok(()), |action| self.act(session, action))
     }
 
-    fn act(&mut self, session: &mut Session, action: Action) -> Result<()> {
+    pub(super) fn act(&mut self, session: &mut Session, action: Action) -> Result<()> {
         let Some(Page::Computer(mut computer)) = self.page.take() else { return Ok(()) };
         let Some(mut stay) = self.state.stay.take() else { return Ok(()) };
         let count = self.state.campaign.goods(&stay).len();

@@ -30,7 +30,8 @@ also run the tests that need an original installation:
   a window; `save.rs` the file
 - `voyage.rs` the space game: keys, computers, going aboard and back;
   `starchart.rs` the star map; `sky.rs`, `cockpit.rs`,
-  `display.rs` what is seen in space
+  `display.rs` what is seen in space;
+  `controls.rs` what can be clicked in the cockpit, `voyage/mouse.rs` clicks
 - `menu.rs` load, save, start again, quit
 - `terminal.rs` how computers look, `voyage/computer.rs` what they do
 - `face.rs` pilots who speak, on the display of the cockpit

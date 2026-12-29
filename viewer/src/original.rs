@@ -278,7 +278,7 @@ fn space_is_seen() -> Result<()> {
     let mut look = |name: &str, sky: &Sky, flight: &Flight, page: Page| -> Result<usize> {
         sky.draw(&mut frame, flight, false);
         let lit = frame.pixels.iter().filter(|&&pixel| pixel != 0).count();
-        cockpit.draw(&mut frame, &map, flight, Displays { page, back: false });
+        cockpit.draw(&mut frame, &map, flight, Displays { page, ..Displays::default() });
         cockpit.say(&mut frame, &[name]);
         if flight.player.is_dead() {
             cockpit.dead(&mut frame);
@@ -896,5 +896,65 @@ fn robots_keep_away_from_walls() -> Result<()> {
     })?;
     println!("{near} of {all} moments near a wall");
     ensure!(all > 1000 && near * 10 < all, "robots are at walls: {near} of {all} moments");
+    Ok(())
+}
+
+/// Everything in the cockpit can be clicked, and the way inside leads back.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_cockpit_is_clicked() -> Result<()> {
+    use crate::cockpit::Page;
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let mut frame = Frame::new(960, 720);
+    ensure!(!voyage.is_pointing());
+    voyage.click_right();
+    ensure!(voyage.is_pointing() && voyage.displays.page == Page::Menu);
+    for (i, at) in [[88, 395], [88, 350], [150, 350], [330, 15], [55, 275]].into_iter().enumerate()
+    {
+        voyage.point(at);
+        voyage.draw_space(&mut frame);
+        picture(&format!("cockpit-{i}"), &frame)?;
+    }
+    let mut click = |voyage: &mut Voyage, at| -> Result<()> {
+        voyage.point(at);
+        voyage.click(&mut session)
+    };
+    click(&mut voyage, [600, 15])?;
+    ensure!(voyage.state.campaign.flight.player.shares.0 == [0, 1, 0, 0], "no energy for the gun");
+    click(&mut voyage, [150, 270])?;
+    ensure!(voyage.state.campaign.flight.player.missile == 1);
+    click(&mut voyage, [20, 295])?;
+    ensure!(voyage.state.campaign.flight.player.throttle == 0);
+    click(&mut voyage, [88, 350])?;
+    ensure!(voyage.displays.page == Page::Hold(0));
+    voyage.click_right();
+    ensure!(voyage.displays.page == Page::Menu, "no way back to the menu");
+    click(&mut voyage, [150, 350])?;
+    ensure!(voyage.has_page(), "no star map");
+    voyage.press(&mut session, KeyCode::Escape)?;
+
+    let before = voyage.state.campaign.flight.player.clone();
+    voyage.point([90, 440]);
+    voyage.click(&mut session)?;
+    ensure!(!voyage.is_in_space(), "not inside");
+    voyage.films.stop();
+    for i in 0..4_u8 {
+        session.draw(&mut frame, 0.0);
+        picture(&format!("inside-{i}"), &frame)?;
+        session.turn(std::f32::consts::FRAC_PI_2, 0.0);
+    }
+    voyage.press(&mut session, KeyCode::KeyE)?;
+    voyage.draw_page(&mut frame, &session);
+    picture("inside-computer", &frame)?;
+    voyage.press(&mut session, KeyCode::Enter)?;
+    ensure!(voyage.is_in_space(), "no way back");
+    ensure!(voyage.state.campaign.flight.player.items == before.items);
+    voyage.films.stop();
+    voyage.point([320, 180]);
+    voyage.click(&mut session)?;
+    ensure!(!voyage.is_pointing(), "the mouse does not steer again");
     Ok(())
 }
