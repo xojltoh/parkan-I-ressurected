@@ -549,6 +549,37 @@ fn the_menu_is_drawn() -> Result<()> {
     Ok(())
 }
 
+/// Every clan has a face that speaks.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn pilots_are_seen_when_they_speak() -> Result<()> {
+    use parkan_space::contact::{Contact, Mood};
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let mut frame = Frame::new(640, 480);
+    let id = *voyage.state.campaign.flight.ships.keys().next().context("no ships")?;
+    let moods = [Mood::Calm, Mood::Friendly, Mood::Alarmed, Mood::Angry];
+    for (clan, mood) in (0..8).zip(moods.into_iter().cycle()) {
+        let campaign = &mut voyage.state.campaign;
+        let ship = campaign.flight.ships.get_mut(&id).context("the ship is gone")?;
+        ship.clan = clan;
+        let text = format!("I AM OF CLAN {clan}");
+        campaign.contact = Some(Contact { ship: id, text, mood, offer: None });
+        voyage.draw_space(&mut frame);
+        let before = frame.pixels.clone();
+        for _ in 0..10 {
+            voyage.advance(&mut session, &HashSet::new(), 0.06)?;
+        }
+        voyage.draw_space(&mut frame);
+        picture(&format!("face-{clan}"), &frame)?;
+        let display = 330 * 640 + 470..330 * 640 + 610;
+        ensure!(frame.pixels[display.clone()] != before[display], "no face of clan {clan}");
+    }
+    Ok(())
+}
+
 /// The mouse works a computer: a deal that is cancelled leaves no trace.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]

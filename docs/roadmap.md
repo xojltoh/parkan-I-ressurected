@@ -11,8 +11,9 @@ files of an original installation.
    walls, and that all of a place fight back once one is shot.
 4. **Space game** (done, see `space.md`): star map, flight, fights, colonies,
    trade, missions, contacts, meetings and the story to its end.
-5. **Closer to the original**: its pictures for computers, star map and menus,
-   computers and buttons in the levels (`WALK3D.DLL`), dialogue, water.
+5. **Closer to the original**: computers in the levels, menu, and faces and
+   voices in space (done); its pictures for the star map and the other
+   displays, dialogue with robots, Russian texts in space, water.
 6. **Video**: films of landing, docking, taking off, death and the end (done);
    the English introduction with `iv41` (Indeo 4) is left out, the Russian
    one is shown.

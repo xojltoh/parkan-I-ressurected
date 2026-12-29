@@ -46,8 +46,8 @@ which leads to the jumper, and that to other stars (M). Fuel is money.
 | Space, Shift | jump, run | 1 2 3 4, wheel | weapons |
 | E | computer | H, L | helmet, brightness |
 
-F5 saves and F9 loads. Escape shows help, and there Left and Right choose one
-of ten saved games, which are in your own data folder, not in the game folder.
+F5 saves and F9 loads. Escape opens the menu, with ten saved games, which are
+in your own data folder, not in the game folder. F1 shows the keys there.
 K turns the music off.
 
 With the name of a station or level, such as `LAB1`, only that is played, and

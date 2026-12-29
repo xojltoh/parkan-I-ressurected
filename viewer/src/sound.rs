@@ -49,6 +49,8 @@ pub struct Speaker {
     /// The sound of a film.
     film: Option<Sink>,
     space: Archive,
+    /// What the computer of the ship says; only some editions have it.
+    voices: Option<Archive>,
     /// Sounds of the space game that were played so far.
     known: HashMap<&'static str, Arc<[u8]>>,
     /// Nothing if the game has no files for music, as the version on a disc.
@@ -105,8 +107,10 @@ impl Speaker {
         let folder = find_file(game, "MUSIC")?;
         let music = folder.map(|folder| Music { folder, tracks: Vec::new(), muted: false });
         let space = open_archive(game, "SPWAV.LIB")?;
+        let voices = "SPVOICE.LIB";
+        let voices = find_file(game, voices)?.map(|_| open_archive(game, voices)).transpose()?;
         let (noises, known) = (Vec::new(), HashMap::new());
-        Ok(Self { stream, archive, effects, noises, film: None, space, known, music })
+        Ok(Self { stream, archive, effects, noises, film: None, space, voices, known, music })
     }
 
     pub fn toggle_music(&mut self) {
@@ -133,7 +137,10 @@ impl Speaker {
 
     pub fn play_in_space(&mut self, name: &'static str, volume: f32) -> Result<()> {
         if !self.known.contains_key(name) {
-            self.known.insert(name, wave(&self.space, name)?);
+            let archive =
+                if name.starts_with("VOICE") { self.voices.as_ref() } else { Some(&self.space) };
+            let Some(archive) = archive else { return Ok(()) };
+            self.known.insert(name, wave(archive, name)?);
         }
         let data = Arc::clone(&self.known[name]);
         let sound = Decoder::new(Cursor::new(data)).with_context(|| name)?;

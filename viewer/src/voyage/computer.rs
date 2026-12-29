@@ -1,6 +1,6 @@
 //! What the computers in stations and ships say and do.
 
-use super::{Page, THE_END, Voyage};
+use super::{Page, THE_END, Voyage, voice};
 use crate::session::Session;
 use crate::terminal::{Action, Content, Goods, Place, Trade, View};
 use anyhow::Result;
@@ -164,7 +164,10 @@ impl Voyage {
 
     fn use_secret(&mut self, session: &mut Session, secret: Option<Secret>) -> Result<()> {
         match secret {
-            Some(Secret::TimeMachine) => self.state.campaign.go_back_in_time(),
+            Some(Secret::TimeMachine) => {
+                self.state.campaign.go_back_in_time();
+                self.sounds.push(voice::TIME_MACHINE);
+            }
             Some(Secret::Teleport) => {
                 self.leave(session)?;
                 self.teleport()?;

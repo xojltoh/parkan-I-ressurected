@@ -146,6 +146,20 @@ from `10002290` and `10003480` in `WALK3D.DLL`.
 An entry of `TEXTURES.LIB` that ends with `.A2` to `.A8` is the last picture of
 an animation.
 
+## Pilots: `CONNECT.LIB`, voices: `SPVOICE.LIB`
+
+Each of eight clans has 14 pictures: 0 the head, 1 and 2 the two parts of the
+quiet mouth, 3 and 4 of the open one, 5 the eyes at rest, 6 and 7 friendly,
+8-10 alarmed, 11-13 angry. A picture of one point is a part the head does not
+have. Their places are not in the files; `face.rs` has them from `4119e0` in
+`PARKAN.EXE`. Eyes change every 3 ticks, back from the old mood and on to the
+new one; the mouth moves for 36. `CONDISP1` is the display behind the head.
+
+The ship's computer says `VOICE01`-`VOICE18`, one number more than in the
+program (`448d48`): 4 a drone is back, 7 it leaves, 8 it is called, 9 and 10 a
+mission ends well or badly, 12 a ship of a meeting speaks, 14 a jump, 15 the
+time machine, 17 a planet is won. The Russian edition has no such file.
+
 ## Dialogue: `*.ROB` in `SPDIALOG.LIB`
 
 Text, a file for each clan and language. 21 sections of a number of lines, a

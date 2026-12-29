@@ -3,7 +3,7 @@
 
 use crate::campaign::{Campaign, KEY, LARGE_JUMPER, SMALL_JUMPER};
 use crate::economy::{self, CORPSE, FIRST_RARE, GEOLOGIST, SCIENTIST};
-use crate::flight::{BodyKind, CLANS, EMBRYO, FUEL, HATE, ITEMS, ShipId, damage};
+use crate::flight::{BodyKind, CLANS, EMBRYO, Event, FUEL, HATE, ITEMS, ShipId, damage};
 use crate::galaxy::{EMPTY, PARKAN};
 use crate::mission::{Mission, Task};
 use crate::names::ITEM_LIST;
@@ -413,6 +413,7 @@ impl Campaign {
                     _ => 0,
                 }],
             );
+            self.flight.events.push(Event::Won);
             self.say(format!("{name} BELONGS TO THE CLAN OF PARKAN NOW."));
         }
         if stay.secret == Some(Secret::Hegemount) && deeds.cleared {

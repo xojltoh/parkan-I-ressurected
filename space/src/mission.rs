@@ -269,6 +269,7 @@ impl Campaign {
     }
 
     fn end_mission(&mut self, mission: &Mission, success: bool) {
+        self.flight.events.push(Event::MissionOver(success));
         let relation = &mut self.flight.relations[usize::from(mission.clan)];
         if success {
             *relation += 10;

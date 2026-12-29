@@ -76,6 +76,10 @@ impl Cockpit {
         centered(frame, &self.small, 28, GREEN, &place);
     }
 
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
     pub fn say(&self, frame: &mut Frame, lines: &[&str]) {
         for (i, line) in lines.iter().enumerate() {
             centered(frame, &self.small, 72 + i * 14, GREEN, line);

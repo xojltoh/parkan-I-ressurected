@@ -20,10 +20,22 @@ pub enum Offer {
     Peace,
 }
 
+/// How a pilot looks while speaking.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Mood {
+    #[default]
+    Calm,
+    Friendly,
+    Alarmed,
+    Angry,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Contact {
     pub ship: ShipId,
     pub text: String,
+    #[serde(default)]
+    pub mood: Mood,
     pub offer: Option<(Offer, u32)>,
 }
 
@@ -184,7 +196,12 @@ impl Campaign {
                 },
             }
         };
-        Some(Contact { ship: id, text, offer })
+        let mood = match relation {
+            ..HATE => Mood::Angry,
+            _ if relation > FRIEND => Mood::Friendly,
+            _ => Mood::Calm,
+        };
+        Some(Contact { ship: id, text, mood, offer })
     }
 
     /// Pays for what the ship offers. Returns whether it was possible.
@@ -223,7 +240,7 @@ impl Campaign {
             }
         };
         self.say(text.clone());
-        self.contact = Some(Contact { ship: id, text, offer: None });
+        self.contact = Some(Contact { ship: id, text, mood: Mood::Friendly, offer: None });
         true
     }
 
@@ -237,7 +254,8 @@ impl Campaign {
         // Not with every shot.
         if !connected || self.flight.random.once_in(4) {
             self.say(text);
-            self.contact = Some(Contact { ship: id, text: text.to_owned(), offer: None });
+            let mood = if hates { Mood::Angry } else { Mood::Alarmed };
+            self.contact = Some(Contact { ship: id, text: text.to_owned(), mood, offer: None });
         }
     }
 }

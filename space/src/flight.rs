@@ -182,6 +182,12 @@ pub enum Event {
     Docked(ShipId),
     Landed(usize),
     Died,
+    /// The end of a mission, and whether it was successful.
+    MissionOver(bool),
+    /// A planet belongs to the player from now on.
+    Won,
+    /// A ship that just came speaks to the player.
+    Called(ShipId),
 }
 
 #[derive(Clone, Deserialize, Serialize)]

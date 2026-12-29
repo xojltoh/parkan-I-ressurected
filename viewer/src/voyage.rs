@@ -4,6 +4,7 @@
 mod computer;
 
 use crate::cockpit::{Cockpit, Displays, clock};
+use crate::face::{Faces, Speaker};
 use crate::film::Projector;
 use crate::game::Tone;
 use crate::hud::{GREEN, WHITE, centered, font, text};
@@ -120,12 +121,43 @@ enum Page {
 /// A sound of the space game: its file, and how loud.
 pub type Sound = (&'static str, f32);
 
+/// How the pilots of each clan sound.
+const DIALOGS: [&str; 8] = [
+    "DIALOG0.WAV",
+    "DIALOG1.WAV",
+    "DIALOG2.WAV",
+    "DIALOG3.WAV",
+    "DIALOG4.WAV",
+    "DIALOG5.WAV",
+    "DIALOG6.WAV",
+    "DIALOG7.WAV",
+];
+
+/// What the computer of the ship says.
+mod voice {
+    use super::Sound;
+
+    pub const DRONE_BACK: Sound = ("VOICE04.WAV", 0.8);
+    pub const DRONE_OUT: Sound = ("VOICE07.WAV", 0.8);
+    pub const DRONES_CALLED: Sound = ("VOICE08.WAV", 0.8);
+    pub const MISSION_DONE: Sound = ("VOICE09.WAV", 0.8);
+    pub const MISSION_FAILED: Sound = ("VOICE10.WAV", 0.8);
+    pub const CALLED: Sound = ("VOICE12.WAV", 0.8);
+    pub const JUMP: Sound = ("VOICE14.WAV", 0.8);
+    pub const TIME_MACHINE: Sound = ("VOICE15.WAV", 0.8);
+    pub const WON: Sound = ("VOICE17.WAV", 0.8);
+}
+
 pub struct Voyage {
     pub state: State,
     folder: PathBuf,
     scenes: Vec<Vec<scenario::Event>>,
     sky: Sky,
     cockpit: Cockpit,
+    faces: Faces,
+    speaker: Option<Speaker>,
+    /// What the last pilot said.
+    heard: String,
     small: Font,
     large: Font,
     page: Option<Page>,
@@ -165,6 +197,9 @@ impl Voyage {
             small: font(&open_archive(folder, "TOOLS.LIB")?, "SMALL.NFT")?,
             large: font(&session.library.system, "MEDIUM.NFT")?,
             page: None,
+            faces: Faces::open(folder)?,
+            speaker: None,
+            heard: String::new(),
             terminal: Terminal::open(folder, &session.library)?,
             displays: Displays::default(),
             messages: VecDeque::new(),
@@ -285,6 +320,7 @@ impl Voyage {
             *left -= seconds;
         }
         self.messages.retain(|(_, left)| *left > 0.0);
+        self.speaker.take_if(|speaker| !speaker.advance(seconds));
         if self.has_page() || !self.is_in_space() {
             return Ok(());
         }
@@ -299,13 +335,29 @@ impl Voyage {
         Ok(())
     }
 
+    /// Shows the pilot who says something new.
+    fn watch_contact(&mut self) {
+        let campaign = &self.state.campaign;
+        let Some(contact) = &campaign.contact else {
+            self.heard.clear();
+            return;
+        };
+        let ship = campaign.flight.ships.get(&contact.ship);
+        if let Some(ship) = ship.filter(|_| contact.text != self.heard) {
+            self.heard.clone_from(&contact.text);
+            self.speaker = Some(Speaker::new(ship.clan, contact.mood, self.speaker.as_ref()));
+            let sound = DIALOGS[usize::from(ship.clan).min(DIALOGS.len() - 1)];
+            self.sounds.push((sound, 0.4));
+        }
+    }
+
     fn follow_events(&mut self, session: &mut Session) -> Result<()> {
         let events = std::mem::take(&mut self.state.campaign.flight.events);
         let messages = std::mem::take(&mut self.state.campaign.messages);
         for message in messages {
-            self.sounds.push(("DIALOG0.WAV", 0.4));
             self.say(message);
         }
+        self.watch_contact();
         let ear = self.state.campaign.flight.player.position;
         for event in events {
             if let Some(sound) = sound(&event, ear) {
@@ -453,8 +505,17 @@ impl Voyage {
             KeyCode::KeyW => player.missile = 1 - player.missile.min(1),
             KeyCode::ShiftLeft | KeyCode::ShiftRight => self.pressed.mine = true,
             KeyCode::KeyD | KeyCode::Slash | KeyCode::NumpadDivide => self.pressed.dock = true,
-            KeyCode::KeyI | KeyCode::Insert => campaign.flight.launch_drone(),
-            KeyCode::KeyO | KeyCode::Delete => campaign.flight.recall_drones(),
+            KeyCode::KeyI | KeyCode::Insert => {
+                let count = campaign.flight.ships.len();
+                campaign.flight.launch_drone();
+                if campaign.flight.ships.len() > count {
+                    self.sounds.push(voice::DRONE_OUT);
+                }
+            }
+            KeyCode::KeyO | KeyCode::Delete => {
+                campaign.flight.recall_drones();
+                self.sounds.push(voice::DRONES_CALLED);
+            }
             KeyCode::KeyA => self.toggle_autopilot(),
             KeyCode::Backspace => self.displays.back = !self.displays.back,
             KeyCode::F1 => self.displays.damage = !self.displays.damage,
@@ -515,7 +576,7 @@ impl Voyage {
         match self.state.campaign.jump(system) {
             Ok(()) => {
                 self.page = None;
-                self.sounds.push(("JUMP1.WAV", 0.8));
+                self.sounds.extend([("JUMP1.WAV", 0.8), voice::JUMP]);
                 self.enter_system()?;
                 let name = names::system(&self.state.campaign.map, system);
                 self.say(format!("SYSTEM {name}"));
@@ -551,6 +612,9 @@ impl Voyage {
         let flight = &self.state.campaign.flight;
         self.sky.draw(frame, flight, self.displays.back);
         self.cockpit.draw(frame, &self.state.campaign.map, flight, self.displays);
+        if let Some(speaker) = &self.speaker {
+            self.faces.draw(frame, speaker, &self.small, self.cockpit.palette());
+        }
         let lines = self.messages.iter().flat_map(|(message, _)| wrap(message)).collect::<Vec<_>>();
         self.cockpit.say(frame, &lines.iter().map(String::as_str).collect::<Vec<_>>());
         if self.is_over() {
@@ -629,7 +693,12 @@ fn sound(event: &Event, ear: Vector) -> Option<Sound> {
         Event::Landed(_) => ("LAND.WAV", 0.8),
         Event::Docked(_) => ("CONT.WAV", 0.7),
         Event::Died => ("EXPLOSE.WAV", 1.0),
-        Event::Protest(_) | Event::Visit(..) | Event::DroneBack | Event::MayDock(_) => return None,
+        Event::DroneBack => return Some(voice::DRONE_BACK),
+        Event::MissionOver(true) => return Some(voice::MISSION_DONE),
+        Event::MissionOver(false) => return Some(voice::MISSION_FAILED),
+        Event::Won => return Some(voice::WON),
+        Event::Called(_) => return Some(voice::CALLED),
+        Event::Protest(_) | Event::Visit(..) | Event::MayDock(_) => return None,
     };
     (volume > 0.02).then_some((name, volume))
 }

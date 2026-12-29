@@ -32,6 +32,7 @@ also run the tests that need an original installation:
   `starchart.rs` the star map; `sky.rs`, `cockpit.rs` what is seen in space
 - `menu.rs` load, save, start again, quit
 - `terminal.rs` how computers look, `voyage/computer.rs` what they do
+- `face.rs` pilots who speak, on the display of the cockpit
 - `film.rs` films on the screen or in the window of the cockpit
 - `library.rs` archives and loading levels; `scene.rs` a level ready to draw;
   `light.rs` light on walls and floors; `render.rs` drawing

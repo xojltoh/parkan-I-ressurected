@@ -2,10 +2,12 @@
 
 use crate::campaign::Campaign;
 use crate::class::CLASSES;
+use crate::contact::{Contact, Mood};
 use crate::flight::{
     BodyKind, Capsule, Event, Flight, ITEMS, Maneuver, Role, Ship, ShipId, Target,
 };
 use crate::vector::{Frame, Vector, add, distance, scale, subtract, unit};
+use parkan_formats::font::decode;
 use parkan_formats::scenario::{self, Newcomer};
 use serde::{Deserialize, Serialize};
 
@@ -90,13 +92,19 @@ impl Campaign {
                 script.ships.push(ship);
                 let line = newcomer.line.checked_sub(1).and_then(|line| event.lines.get(line));
                 if let Some(line) = line {
-                    self.say(String::from_utf8_lossy(line));
+                    let text = decode(line);
+                    self.say(text.clone());
+                    if let Some(id) = ship {
+                        let mood = Mood::Calm;
+                        self.contact = Some(Contact { ship: id, text, mood, offer: None });
+                        self.flight.events.push(Event::Called(id));
+                    }
                 }
             }
             if event.ships.is_empty()
                 && let Some(line) = event.lines.first()
             {
-                self.say(String::from_utf8_lossy(line));
+                self.say(decode(line));
             }
             let known = |numbers: &[usize]| -> Vec<ShipId> {
                 numbers.iter().filter_map(|&i| script.ships.get(i).copied().flatten()).collect()
