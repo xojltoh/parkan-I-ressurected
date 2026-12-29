@@ -21,6 +21,13 @@ switches between them instantly. It starts the original game on Windows.
 shared between languages and are not imported. Run `parkan-launcher --help`
 for all commands.
 
+## Level viewer
+
+    cargo run --release -p parkan-viewer -- "path/to/Parkan" 01
+
+Mouse and W A S D to fly, Page Up and Page Down for other levels, L for full
+brightness. Robots and items are not shown yet.
+
 ## Looking into the game files
 
     parkan-data list SYS.LIB

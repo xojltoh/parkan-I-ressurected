@@ -1,0 +1,57 @@
+//! Shows the indoor levels of Parkan: The Imperial Chronicles.
+
+// Pixels, coordinates and colors are converted all the time here.
+#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
+
+mod render;
+mod scene;
+mod window;
+
+use anyhow::{Context, Result, bail};
+use render::{Camera, Frame};
+use scene::Library;
+use std::path::Path;
+use std::{env, fs};
+
+const USAGE: &str = "\
+Usage: parkan-viewer GAME [LEVEL]
+       parkan-viewer GAME LEVEL --shot FILE [YAW [PITCH]]
+
+GAME is the folder of an original installation. LEVEL is a name such as 01A.
+--shot saves a picture instead of opening a window; angles are in degrees.
+
+Mouse, W A S D   look and fly      Page Up, Page Down   other level
+Space, C         up and down       Shift                faster
+L                full brightness      Escape               quit";
+
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    match args[..] {
+        [game] if !game.starts_with('-') => window::run(Library::open(Path::new(game))?, None),
+        [game, level] => window::run(Library::open(Path::new(game))?, Some(level)),
+        [game, level, "--shot", file, ref angles @ ..] if angles.len() <= 2 => {
+            let (scene, start) = Library::open(Path::new(game))?.load(level)?;
+            let angle = |i: usize, default: f32| match angles.get(i) {
+                Some(degrees) => degrees.parse().map(f32::to_radians).context("invalid angle"),
+                None => Ok(default),
+            };
+            let camera = Camera { yaw: angle(0, start.yaw)?, pitch: angle(1, 0.0)?, ..start };
+            let mut frame = Frame::new(960, 720);
+            frame.draw(&scene, &camera, 0.0);
+            save(&frame, Path::new(file))
+        }
+        _ => bail!("{USAGE}"),
+    }
+}
+
+fn save(frame: &Frame, path: &Path) -> Result<()> {
+    let file = fs::File::create(path).with_context(|| format!("create {}", path.display()))?;
+    let mut encoder =
+        png::Encoder::new(file, u32::try_from(frame.width)?, u32::try_from(frame.height)?);
+    encoder.set_color(png::ColorType::Rgb);
+    let bytes: Vec<_> =
+        frame.pixels.iter().flat_map(|p| p.to_be_bytes().into_iter().skip(1)).collect();
+    encoder.write_header()?.write_image_data(&bytes)?;
+    Ok(())
+}

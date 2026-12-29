@@ -4,5 +4,6 @@
 
 pub mod archive;
 pub mod image;
+pub mod level;
 mod lzhuf;
 mod lzss;

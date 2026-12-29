@@ -38,11 +38,40 @@ in space. Palettes are 256 entries of blue, green, red, unused.
   `.A`, `.A1` to `.A9`, `.V`... look like animation frames.
 - `*.DIB`: pixels, then 32 bytes with u32 width and height at 8 and 12.
 
+## Levels: `*.BIN` in `BIN.LIB`
+
+From the parser at `10021a40` in `WALK3D.DLL`. The third axis points up. Five
+lists, each a u16 count followed by its records, packed:
+
+- Vertices: 3 f32.
+- Walls, 114 bytes, and floors with ceilings, 128 bytes. Front sides are
+  counterclockwise; a triangle repeats its third corner.
+
+  | Offset | Type | Meaning |
+  |---|---|---|
+  | 0 | 4 times u16, 2 f32 | corner: vertex, texture coordinates |
+  | 40 | 16 bytes | entry of `TEXTURES.LIB`, zero-padded |
+  | 56 | u16 | kind: 0 plain, others doors, screens, lifts... |
+  | 58, 59 | i8 | rooms on both sides, or -1 |
+  | 60 | 6 or 20 bytes | behavior, not understood |
+  | 66 or 80 | 4 times 3 f32 | corner light; only the first number is used |
+
+- Objects: 3 f32 position, u16 kind, u16 room. Kinds are not identified yet.
+- Rooms: 20 bytes without useful content.
+
+## Level trees: `*.TRE` in `BIN.LIB`
+
+u32 words, from `LoadBspTree` in `BSP32.DLL`: `BspS`, number of nodes, number
+of polygon references, then the root's own number of references and the root.
+A node is a plane (4 f32: normal, distance), its references, and for each of
+two children the child's number of references (0: no child) and the child.
+References beyond the number of walls are not understood. Not needed by the
+viewer, which uses a depth buffer.
+
 ## Not decoded yet
 
 - `NGB`: sprites, probably. `NFT`: fonts. `INV`: inventory pictures.
-- `BIN` (level geometry?), `TRE` (`BspS`, BSP tree), `LGT` (`LITE`, lighting):
-  one of each per level, in `BIN.LIB`.
+- `LGT` (`LITE`): lighting, one per level in `BIN.LIB`.
 - `3D`: models as text. `WLD`, `EVE`, `ROB`: commented text, worlds, space
   events and dialogue.
 - `*.NAV`: video with Indeo 3 and 4 (`IV32`, `IV41`).

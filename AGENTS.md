@@ -1,10 +1,12 @@
 # Parkan resurrected
 
 *Parkan: The Imperial Chronicles* (GOG 2.0.0.6) as native programs in Rust.
-Wine is not an option. Two crates:
+Wine is not an option. Three crates:
 
 - `formats`: readers for the game's data files, for the native engine to come,
   and the inspection tool `parkan-data`. See `docs/formats.md`, `docs/roadmap.md`.
+- `viewer`: shows levels in a window with a software renderer; `--shot` saves a
+  picture, for checking changes without a window.
 - `launcher`: keeps several locales in one game folder; starts the original
   game on Windows only.
 
