@@ -494,6 +494,8 @@ fn keys_are_enough_to_land_and_fly_on() -> Result<()> {
         voyage.press(&mut session, KeyCode::KeyA)?;
         let mut ticks = 0;
         while voyage.is_in_space() {
+            // Nobody at the keys fights back.
+            voyage.state.campaign.flight.ships.clear();
             voyage.advance(&mut session, &none, 0.04)?;
             ticks += 1;
             if ticks == 50 {

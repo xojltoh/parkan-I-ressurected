@@ -672,6 +672,7 @@ impl Flight {
                     self.events.push(Event::Landed(i));
                     self.player.throttle = 0;
                     self.player.speed = 0;
+                    self.player.autopilot = false;
                     return;
                 }
                 _ => {}

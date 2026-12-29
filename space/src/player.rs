@@ -1,9 +1,11 @@
 //! The player's ship: energy, damage, weapons and what it carries.
 
 use crate::class::GUN_POWER;
-use crate::flight::{EMBRYO, Event, FUEL, Flight, ITEMS, Owner, Target};
+use crate::flight::{BodyKind, EMBRYO, Event, FUEL, Flight, ITEMS, Owner, Target};
 use crate::random::Random;
-use crate::vector::{Frame, Vector, add, dot, scale, subtract, unit};
+use crate::vector::{
+    Frame, Vector, across, add, distance, dot, length, passes, scale, subtract, unit,
+};
 use serde::{Deserialize, Serialize};
 
 pub const SYSTEMS: usize = 8;
@@ -48,6 +50,8 @@ const AUTOPILOT_SPEED: i32 = 4000;
 const AUTOPILOT_TURN: f64 = 0.06;
 /// How far from the middle of a body the autopilot stops, in radii.
 const STOP: f64 = 4.0;
+/// How far from the middle of a star it passes, in radii.
+const DETOUR: f64 = 1.5;
 
 #[allow(clippy::struct_excessive_bools, reason = "each is a key")]
 #[derive(Clone, Copy, Debug, Default)]
@@ -307,10 +311,10 @@ impl Flight {
             self.player.autopilot = false;
             return;
         };
+        let way = subtract(place, self.player.position);
+        let left = length(way) - radius;
+        let goal = self.around_stars(way);
         let player = &mut self.player;
-        let way = subtract(place, player.position);
-        let left = dot(way, way).sqrt() - radius;
-        let goal = unit(way);
         let ahead = crate::vector::turn(player.frame.ahead, goal, AUTOPILOT_TURN);
         player.frame = player.frame.facing(ahead);
         if left <= 0.0 {
@@ -324,6 +328,30 @@ impl Flight {
             let seconds = step / f64::from(player.fastest().max(1)) / 25.0;
             self.time += u64::from(whole_number(seconds.max(0.0)).unsigned_abs()) + 1;
         }
+    }
+
+    /// The direction to fly for a way that may lead through a star.
+    fn around_stars(&self, way: Vector) -> Vector {
+        let from = self.player.position;
+        let in_the_way = self.bodies.iter().find(|body| {
+            // A little less than the detour, which would else be in its own way.
+            let near = body.radius * DETOUR * 0.95;
+            body.kind == BodyKind::Star
+                && passes(from, way, body.position) < near
+                // The star is not where the way ends.
+                && distance(add(from, way), body.position) > near
+        });
+        let Some(star) = in_the_way else { return unit(way) };
+        let to_star = subtract(star.position, from);
+        let ahead = unit(to_star);
+        let mut side = across(way, ahead);
+        if length(side) < 1.0 {
+            // Straight behind the star any side will do, but always the same.
+            side =
+                across(if ahead[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] }, ahead);
+        }
+        let turn = (star.radius * DETOUR / length(to_star).max(1.0)).min(1.0);
+        add(scale(ahead, (1.0 - turn * turn).sqrt()), scale(unit(side), turn))
     }
 
     fn fire_gun(&mut self) {

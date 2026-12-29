@@ -189,6 +189,66 @@ fn planets_are_reached_guarded_and_left() {
 }
 
 #[test]
+fn the_autopilot_flies_around_the_sun() {
+    let (mut map, mut flight) = start(2);
+    let body = flight.bodies.iter().position(|b| matches!(b.kind, BodyKind::Planet(_))).unwrap();
+    let sun = flight.bodies[0].position;
+    let away = subtract(sun, flight.bodies[body].position);
+    // Exactly behind the sun, and a little beside that.
+    for aside in [0.0, 500.0, -30_000.0] {
+        flight.ships.clear();
+        flight.player.position = add(add(sun, away), [0.0, aside, 0.0]);
+        flight.player.target = Some(Target::Body(body));
+        flight.player.autopilot = true;
+        let mut landed = false;
+        for _ in 0..25 * 120 {
+            let events = run(&mut map, &mut flight, Controls::default(), 1);
+            assert!(!flight.player.is_dead(), "burnt, {aside} aside");
+            flight.ships.clear();
+            landed = events.contains(&Event::Landed(body));
+            if landed {
+                break;
+            }
+        }
+        assert!(landed, "not there, {aside} aside");
+        assert!(!flight.player.autopilot);
+    }
+}
+
+#[test]
+fn the_autopilot_stops_before_the_sun() {
+    let (mut map, mut flight) = start(2);
+    let sun = &flight.bodies[0];
+    let (place, radius) = (sun.position, sun.radius);
+    flight.ships.clear();
+    flight.player.position = add(place, [0.0, 0.0, radius * 6.0]);
+    flight.player.target = Some(Target::Body(0));
+    flight.player.autopilot = true;
+    for _ in 0..25 * 20 {
+        run(&mut map, &mut flight, Controls::default(), 1);
+        if !flight.player.autopilot {
+            break;
+        }
+    }
+    assert!(!flight.player.autopilot, "it has arrived");
+    assert!(distance(flight.player.position, place) > radius * 3.0);
+}
+
+#[test]
+fn landing_ends_the_autopilot() {
+    let (mut map, mut flight) = start(2);
+    let body = flight.bodies.iter().position(|b| matches!(b.kind, BodyKind::Planet(_))).unwrap();
+    let place = flight.bodies[body].position;
+    flight.player.position = add(place, [0.0, 0.0, flight.bodies[body].radius]);
+    flight.player.frame = flight.player.frame.facing([0.0, 0.0, -1.0]);
+    // The way to the sun leads over the planet.
+    flight.player.target = Some(Target::Body(0));
+    flight.player.autopilot = true;
+    let events = run(&mut map, &mut flight, Controls::default(), 1);
+    assert!(events.contains(&Event::Landed(body)) && !flight.player.autopilot);
+}
+
+#[test]
 fn energy_and_shield_recover() {
     let (mut map, mut flight) = duel(2, Role::Guard, 5000.0);
     flight.ships.clear();
