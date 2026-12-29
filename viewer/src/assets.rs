@@ -1,7 +1,8 @@
 //! Pictures and models of robots, items and shots.
 
+use crate::library::{Library, open_archive};
 use crate::render::{Point, cross, dot, subtract};
-use crate::scene::{Library, Surface, Texture, Vertex, open_archive, texel_density};
+use crate::scene::{Surface, Texture, Vertex, texel_density};
 use anyhow::{Context, Result, ensure};
 use parkan_formats::archive::Archive;
 use parkan_formats::image::Palette;

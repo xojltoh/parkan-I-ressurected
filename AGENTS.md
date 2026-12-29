@@ -17,17 +17,22 @@ Wine is not an option. Three crates:
     cargo clippy --all-targets -- -D warnings
     cargo fmt --check
 
-All must pass before a change is done.
+All must pass before a change is done. After changes to parsers or the game
+also run the tests that need an original installation:
+
+    PARKAN="path/to/Parkan" cargo test -- --ignored
 
 ## Code map (`viewer/src`)
 
-- `window.rs` window, keys, stations, saving; `save.rs` the file
-- `scene.rs` a level ready to draw, opening archives; `render.rs` drawing
+- `window.rs` window, keys, sound; `session.rs` the game being played, without
+  a window; `save.rs` the file
+- `library.rs` archives and loading levels; `scene.rs` a level ready to draw;
+  `render.rs` drawing
 - `walk.rs` collision; `movers.rs` doors and lifts
 - `game.rs` weapons, items, health; `robot.rs` behavior of robots
 - `assets.rs` pictures and models of what moves; `hud.rs`, `sound.rs`
 
-Game rules know nothing of the window, so tests can play without one.
+`original.rs` plays all levels of a real installation without a window.
 
 ## Code map (`launcher/src`)
 

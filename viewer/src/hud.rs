@@ -1,8 +1,8 @@
 //! The helmet with its gauges, and text.
 
 use crate::game::{Game, MAX_HEALTH, WEAPONS};
+use crate::library::{Library, open_archive};
 use crate::render::Frame;
-use crate::scene::{Library, open_archive};
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
 use parkan_formats::font::Font;

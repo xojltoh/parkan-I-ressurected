@@ -6,18 +6,22 @@
 mod assets;
 mod game;
 mod hud;
+mod library;
 mod movers;
+#[cfg(test)]
+mod original;
 mod render;
 mod robot;
 mod save;
 mod scene;
+mod session;
 mod sound;
 mod walk;
 mod window;
 
 use anyhow::{Context, Result, bail};
+use library::Library;
 use render::{Actors, Camera, Frame};
-use scene::Library;
 use std::path::Path;
 use std::{env, fs};
 

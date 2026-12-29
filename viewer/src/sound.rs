@@ -1,7 +1,8 @@
 //! Sound effects, noises of the level and music.
 
+use crate::library::{find_file, open_archive};
 use crate::render::{Camera, Point, dot, subtract};
-use crate::scene::{Places, find_file, open_archive};
+use crate::scene::Places;
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
 use parkan_formats::script::Script;
