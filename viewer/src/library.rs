@@ -105,6 +105,7 @@ impl Library {
 
     fn build(&self, level: &Level, lighting: &Lighting) -> Result<Scene> {
         let mut known = HashMap::new();
+        let whiteness = Palette::whiteness();
         let (movers, slides) = movers::find(level);
         let lamps = level.objects.iter().filter(|object| LAMPS.contains(&object.kind)).count();
         let mut scene = Scene { movers, ..Scene::default() };
@@ -114,10 +115,11 @@ impl Library {
                 index
             } else {
                 let first = scene.textures.len();
+                let palette = if polygon.water { &whiteness } else { &self.palette };
                 // Some archives lack the first ones.
                 let exists = |frame: &String| frame == name || self.textures.find(frame).is_some();
                 for frame in frames(name).into_iter().filter(exists) {
-                    scene.textures.push(self.texture(&self.textures, &frame, None)?);
+                    scene.textures.push(Self::texture(&self.textures, &frame, palette, None)?);
                 }
                 scene.textures[first].frames = scene.textures.len() - first;
                 known.insert(name, first);
@@ -131,7 +133,10 @@ impl Library {
             let texel_density = texel_density(&corners, &scene.textures[texture]);
             let slide = slides.get(&i).copied();
             let [a, b, c, d] = level.positions(polygon);
-            scene.solids.extend([[a, b, c], [a, c, d]].map(|corners| Solid::new(corners, slide)));
+            let triangles = [[a, b, c], [a, c, d]];
+            if !polygon.water {
+                scene.solids.extend(triangles.map(|corners| Solid::new(corners, slide)));
+            }
             if let Some(number) = polygon.gate {
                 let leaves = movers::leaves(level, polygon);
                 let leaf = leaves.first().map(|&i| level.positions(&level.walls[i]));
@@ -139,7 +144,8 @@ impl Library {
             }
             let surface = Surface { corners, texture, texel_density, slide, lamplight: Vec::new() };
             let triangles = lighting.polygons.get(i).map_or(&[][..], Vec::as_slice);
-            scene.surfaces.extend(light::apply(surface, triangles, lamps));
+            let surfaces = if polygon.water { &mut scene.water } else { &mut scene.surfaces };
+            surfaces.extend(light::apply(surface, triangles, lamps));
         }
         for (kinds, size, names) in SPRITES {
             scene.sprites.extend(self.sprites(level, &kinds, size, names, &mut scene.textures)?);
@@ -182,7 +188,7 @@ impl Library {
         let first = textures.len();
         if objects.peek().is_some() {
             for name in names {
-                textures.push(self.texture(&self.system, name, Some(0))?);
+                textures.push(Self::texture(&self.system, name, &self.palette, Some(0))?);
             }
         }
         let frames: Vec<_> = (first..textures.len()).collect();
@@ -196,9 +202,14 @@ impl Library {
         Ok(objects.map(sprite).collect())
     }
 
-    fn texture(&self, archive: &Archive, name: &str, transparent: Option<u8>) -> Result<Texture> {
+    fn texture(
+        archive: &Archive,
+        name: &str,
+        palette: &Palette,
+        transparent: Option<u8>,
+    ) -> Result<Texture> {
         let entry = archive.find(name).with_context(|| format!("no texture {name}"))?;
-        Texture::parse(&archive.read(entry)?, &self.palette, transparent)
+        Texture::parse(&archive.read(entry)?, palette, transparent)
             .with_context(|| format!("texture {name}"))
     }
 }

@@ -9,6 +9,8 @@ const LIFT_SIDE: i16 = 4;
 /// Kinds of floors that are the top of a lift.
 const LIFTS: RangeInclusive<i16> = 10..=29;
 const LIFT_BOTTOM: i16 = 35;
+/// Kind of floors that are the surface of water, or glass like it.
+const WATER: i16 = 200;
 /// Kinds of walls that are the screen of a computer, and the one of those in
 /// the player's ship.
 const SCREENS: [i16; 5] = [7, SHIP_SCREEN, 9, 70, 100];
@@ -53,6 +55,8 @@ pub struct Polygon {
     pub gate: Option<usize>,
     /// Lowest and highest position, if it is the platform of a lift.
     pub lift: Option<[f32; 2]>,
+    /// The surface of water, which stops nobody.
+    pub water: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -79,6 +83,7 @@ impl Level {
         })?;
         let floors = input.list("floor", |input| {
             let (mut floor, extra) = Polygon::parse::<10>(input, vertices.len())?;
+            floor.water = floor.kind == WATER;
             if LIFTS.contains(&floor.kind) {
                 let [_, _, a, b, c, d, ..] = extra.map(i16::to_le_bytes);
                 let range =

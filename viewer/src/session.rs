@@ -22,6 +22,10 @@ const SHIP_REACH: f32 = 500.0;
 /// How near one must be to use a computer.
 const SCREEN_REACH: f32 = 260.0;
 
+// Sounds in the script.
+const INTO_WATER: usize = 33;
+const OUT_OF_WATER: usize = 34;
+
 pub struct Session {
     pub library: Library,
     pub assets: Assets,
@@ -154,6 +158,12 @@ impl Session {
         self.camera.yaw += std::f32::consts::PI;
         self.walker = Some(Walker::new(&self.camera));
         Ok(())
+    }
+
+    /// Stands or falls where the camera is.
+    #[cfg(test)]
+    pub fn stand_up(&mut self) {
+        self.walker = Some(Walker::new(&self.camera));
     }
 
     /// The number of the level in its station.
@@ -338,6 +348,12 @@ impl Session {
             self.find_passages()?;
             let old = self.camera.position;
             self.travel(controls, seconds);
+            let [was_wet, is_wet] =
+                [old, self.camera.position].map(|eye| self.scene.is_under_water(eye));
+            if was_wet != is_wet {
+                let sound = if is_wet { INTO_WATER } else { OUT_OF_WATER };
+                self.game.noises.push(Noise { sound, place: None });
+            }
             self.pass_gate(old)?;
         }
         let orders = Orders { fire: controls.fire };

@@ -20,6 +20,8 @@ const APPROACH: f32 = 150.0;
 #[derive(Default)]
 pub struct Scene {
     pub surfaces: Vec<Surface>,
+    /// Surfaces of water, which are transparent.
+    pub water: Vec<Surface>,
     pub textures: Vec<Texture>,
     pub sprites: Vec<Sprite>,
     pub lamps: Vec<Lamp>,
@@ -199,12 +201,25 @@ impl Scene {
                 continue;
             };
             lamp.broken = true;
-            for surface in &mut self.surfaces {
+            for surface in self.surfaces.iter_mut().chain(&mut self.water) {
                 for part in surface.lamplight.iter().filter(|part| part.lamp == number) {
                     surface.corners[part.corner].light -= part.light;
                 }
             }
         }
+    }
+
+    /// Whether there is water right above a place, without a ceiling between.
+    pub fn is_under_water(&self, place: Point) -> bool {
+        let up = [0.0, 0.0, 1.0];
+        let triangles = self.water.iter().flat_map(|surface| {
+            let corners = &surface.corners;
+            corners[1..].windows(2).map(|pair| [corners[0], pair[0], pair[1]].map(|c| c.position))
+        });
+        let water = triangles.filter_map(|triangle| hit(&triangle, place, up));
+        let Some((height, _)) = water.min_by(|a, b| a.0.total_cmp(&b.0)) else { return false };
+        let mut solids = self.solids.iter().filter_map(|solid| hit(&solid.corners, place, up));
+        solids.all(|(ceiling, _)| ceiling > height)
     }
 
     /// How far something is now from its place in the level file.
@@ -415,6 +430,21 @@ mod tests {
         assert_eq!(look(&[floor], [0.0, 0.0, -5.0], up), None);
         assert_eq!(look(&[floor], [0.0, 0.0, 5.0], up), None);
         assert_eq!(look(&[floor], [50.0, 0.0, 5.0], down), None);
+    }
+
+    #[test]
+    fn water_is_below_its_surface() {
+        let corner = |x, y| Vertex { position: [x, y, 0.0], uv: [0.0; 2], light: 1.0 };
+        let corners = vec![corner(0.0, 0.0), corner(9.0, 0.0), corner(9.0, 9.0), corner(0.0, 9.0)];
+        let surface =
+            Surface { corners, texture: 0, texel_density: 1.0, slide: None, lamplight: Vec::new() };
+        let mut scene = Scene { water: vec![surface], ..Scene::default() };
+        assert!(scene.is_under_water([7.0, 2.0, -5.0]) && scene.is_under_water([2.0, 7.0, -5.0]));
+        assert!(!scene.is_under_water([7.0, 2.0, 5.0]), "above");
+        assert!(!scene.is_under_water([20.0, 2.0, -5.0]), "beside");
+        let ceiling = [[-90.0, -90.0, -2.0], [90.0, -90.0, -2.0], [0.0, 90.0, -2.0]];
+        scene.solids.push(Solid::new(ceiling, None));
+        assert!(!scene.is_under_water([7.0, 2.0, -5.0]), "in a room below");
     }
 
     #[test]

@@ -34,6 +34,13 @@ impl Palette {
         let rgb = colors.as_chunks::<4>().0.iter().flat_map(|&[b, g, r, _]| [r, g, b]).collect();
         Ok(Self { rgb })
     }
+
+    /// For textures whose pixels tell how much white to mix in, up to 32 as
+    /// in `WATER.ALF`: how much, of 255.
+    pub fn whiteness() -> Self {
+        let share = |index: u8| u8::try_from(u16::from(index.min(32)) * 255 / 32).unwrap_or(255);
+        Self { rgb: (0..=255).flat_map(|index| [share(index); 3]).collect() }
+    }
 }
 
 impl Image {

@@ -15,6 +15,10 @@ const STEP: f32 = 48.0;
 const RADIUS: f32 = 36.0;
 const GRAVITY: f32 = 1200.0;
 const JUMP: f32 = 420.0;
+const SWIM: f32 = 250.0;
+const SINK: f32 = 120.0;
+/// Out of the water, high enough for the edges of all pools: 300 above it.
+const LEAP: f32 = 1000.0;
 /// The eye follows steps smoothly, this part of the way per second.
 const EYE_SPEED: f32 = 14.0;
 
@@ -119,10 +123,16 @@ impl Walker {
             self.feet = floor;
             return;
         }
-        if standing {
-            self.rise = JUMP;
-        }
-        self.rise -= GRAVITY * seconds;
+        let wet = |height: f32| scene.is_under_water([x, y, self.feet + height]);
+        self.rise = match (jump, standing) {
+            _ if wet(EYE_HEIGHT / 2.0) => match jump {
+                true if wet(EYE_HEIGHT) => SWIM,
+                true => LEAP,
+                false => -SINK,
+            },
+            (true, true) => JUMP - GRAVITY * seconds,
+            _ => self.rise - GRAVITY * seconds,
+        };
         self.feet += self.rise * seconds;
         let head = EYE_HEIGHT + HEAD_ROOM;
         // The ceiling is searched from the knees: the head may be in it already.

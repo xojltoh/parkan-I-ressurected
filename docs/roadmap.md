@@ -12,8 +12,7 @@ files of an original installation.
 4. **Space game** (done, see `space.md`): star map, flight, fights, colonies,
    trade, missions, contacts, meetings and the story to its end.
 5. **Closer to the original**: computers in the levels, menu, faces and
-   voices in space, what robots say, star map, Russian texts (done); its
-   pictures for the other displays, water.
+   voices of pilots, displays of the cockpit, music, water (done).
 6. **Video**: all films of both editions, with decoders of our own (done).
 
 ## Known from the executables

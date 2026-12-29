@@ -8,7 +8,7 @@ use crate::save::Save;
 use crate::scene::Scene;
 use crate::session::{Controls, Session};
 use crate::voyage::{INTRODUCTION, Voyage};
-use crate::walk::{floor_below, obstacle};
+use crate::walk::{EYE_HEIGHT, floor_below, obstacle};
 use anyhow::{Context, Result, ensure};
 use std::collections::HashSet;
 use std::f32::consts::PI;
@@ -336,6 +336,49 @@ fn picture(name: &str, frame: &Frame) -> Result<()> {
         Some(folder) => crate::save(frame, &Path::new(&folder).join(format!("{name}.png"))),
         None => Ok(()),
     }
+}
+
+/// Falls into each pool, looks around, and gets out again.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn pools_are_left_again() -> Result<()> {
+    let pools = [
+        ("I_STAN04", [3700.0, 600.0], -240.0),
+        ("I_STAN04", [7000.0, 600.0], -32.0),
+        ("NEWLAB", [2450.0, -1000.0], -111.0),
+    ];
+    for (i, (level, [x, y], surface)) in pools.into_iter().enumerate() {
+        let mut session = session(level)?;
+        session.game.remove_robots();
+        let mut frame = Frame::new(640, 480);
+        session.camera.position = [x, y, surface + EYE_HEIGHT + 20.0];
+        session.camera.pitch = -0.6;
+        session.stand_up();
+        session.draw(&mut frame, 0.0);
+        picture(&format!("pool-{i}-above"), &frame)?;
+        for _ in 0..200 {
+            session.advance(Controls::default(), STEP)?;
+        }
+        ensure!(session.scene.is_under_water(session.camera.position), "{level} {i}: not wet");
+        session.camera.pitch = 0.2;
+        session.draw(&mut frame, 0.0);
+        picture(&format!("pool-{i}-below"), &frame)?;
+        // Swims up, and out in some direction.
+        let start = session.camera;
+        let is_out = (0..8).any(|turn| {
+            session.camera = Camera { yaw: turn as f32 * 0.785, ..start };
+            session.stand_up();
+            let controls = Controls { ahead: 1.0, up: 1.0, ..Controls::default() };
+            (0..900).any(|_| {
+                let _ = session.advance(controls, STEP);
+                let [x, y, z] = session.camera.position;
+                let floor = floor_below(&session.scene, [x, y, z]);
+                floor.is_some_and(|floor| floor > surface && (z - floor - EYE_HEIGHT).abs() < 1.0)
+            })
+        });
+        ensure!(is_out, "{level} {i}: no way out");
+    }
+    Ok(())
 }
 
 /// Looks at all that a computer shows.

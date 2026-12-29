@@ -16,6 +16,11 @@ const TOUCHING: f32 = 0.05;
 /// Levels overlap by this much, so that no gap shows between them.
 const SEAM: f32 = 1.0;
 const FRAMES_PER_SECOND: f32 = 8.0;
+/// What is far away under water looks like this, as in `WATER.FAD`.
+const HAZE: u32 = 0x0098_9298;
+const HAZE_DISTANCE: f32 = 2000.0;
+/// So much of the haze there is at most.
+const HAZE_LIMIT: f32 = 0.8;
 
 pub type Point = [f32; 3];
 
@@ -146,10 +151,23 @@ impl Frame {
                 continue;
             }
             view.hidden = if i == 0 { holes.clone() } else { Vec::new() };
+            // It is as white in the dark.
+            view.surfaces(part, &part.scene.water, Blend::Whiten, 1.0, seconds);
             view.sprites(part, true, seconds);
             triangles.append(&mut view.triangles);
         }
         self.paint(&triangles);
+        if parts.first().is_some_and(|part| part.scene.is_under_water(part.camera.position)) {
+            self.haze();
+        }
+    }
+
+    fn haze(&mut self) {
+        for (pixel, inverse) in self.pixels.iter_mut().zip(&self.depth) {
+            // Nothing drawn is as far away as it gets.
+            let away = (1.0 / (inverse * HAZE_DISTANCE)).min(1.0);
+            *pixel = mix(*pixel, HAZE, away * HAZE_LIMIT);
+        }
     }
 
     pub fn draw_space(&mut self, space: &Space, textures: &[Texture], window: &Window) {
@@ -173,11 +191,11 @@ impl Frame {
                 }
             }
         }
-        for (surfaces, glow) in [(&space.solid, false), (&space.glowing, true)] {
+        for (surfaces, blend) in [(&space.solid, Blend::Hide), (&space.glowing, Blend::Add)] {
             for surface in surfaces {
                 let texture = &textures[surface.texture];
                 let corners = surface.corners.iter().copied();
-                view.polygon(corners, texture, surface.texel_density, glow);
+                view.polygon(corners, texture, surface.texel_density, blend);
             }
         }
         self.paint(&view.triangles);
@@ -225,13 +243,22 @@ struct View<'a> {
     hidden: Vec<Vec<Side>>,
 }
 
+/// How a surface changes what is behind it.
+#[derive(Clone, Copy, PartialEq)]
+enum Blend {
+    Hide,
+    Add,
+    /// Its color tells how much white there is instead, as in water.
+    Whiten,
+}
+
 struct Triangle<'a> {
     corners: [Projected; 3],
     /// Without one it is a hole in what is behind it.
     texture: Option<&'a Texture>,
     /// Texels per pixel at a distance of 1.
     density: f32,
-    glow: bool,
+    blend: Blend,
 }
 
 impl<'a> View<'a> {
@@ -268,10 +295,27 @@ impl<'a> View<'a> {
     }
 
     fn level(&mut self, part: &Part<'a>, min_light: f32, seconds: f32) {
+        self.surfaces(part, &part.scene.surfaces, Blend::Hide, min_light, seconds);
+        let actors = &part.actors;
+        for surface in &actors.surfaces {
+            let texture = &actors.textures[surface.texture];
+            let corners = surface.corners.iter().copied();
+            self.polygon(corners, texture, surface.texel_density, Blend::Hide);
+        }
+    }
+
+    fn surfaces(
+        &mut self,
+        part: &Part<'a>,
+        surfaces: &[Surface],
+        blend: Blend,
+        min_light: f32,
+        seconds: f32,
+    ) {
         let turn = (seconds * FRAMES_PER_SECOND) as usize;
         let Part { scene, actors, .. } = part;
         let door = part.opening.and_then(|(_, door)| door);
-        for surface in &scene.surfaces {
+        for surface in surfaces {
             if door.is_some() && surface.slide.map(|slide| slide.mover) == door {
                 continue;
             }
@@ -284,11 +328,7 @@ impl<'a> View<'a> {
             });
             let first = surface.texture;
             let texture = &scene.textures[first + turn % scene.textures[first].frames];
-            self.polygon(corners, texture, surface.texel_density, false);
-        }
-        for surface in &actors.surfaces {
-            let texture = &actors.textures[surface.texture];
-            self.polygon(surface.corners.iter().copied(), texture, surface.texel_density, false);
+            self.polygon(corners, texture, surface.texel_density, blend);
         }
     }
 
@@ -330,7 +370,7 @@ impl<'a> View<'a> {
             return false;
         }
         let polygon = clip(&seen, ([0.0, 0.0, 1.0], TOUCHING));
-        self.project_all(&polygon, None, 0.0, false);
+        self.project_all(&polygon, None, 0.0, Blend::Hide);
         let [a, b, c, d] = corners;
         self.sides = vec![(plane, dot(plane, a) - SEAM)];
         let middle: Point = std::array::from_fn(|i| f32::midpoint(a[i], c[i]));
@@ -360,7 +400,8 @@ impl<'a> View<'a> {
             Vertex { position, uv, light: 1.0 }
         });
         let density = texture.width() / sprite.size;
-        self.polygon(corners.into_iter(), texture, density, sprite.glow);
+        let blend = if sprite.glow { Blend::Add } else { Blend::Hide };
+        self.polygon(corners.into_iter(), texture, density, blend);
     }
 
     fn polygon(
@@ -368,7 +409,7 @@ impl<'a> View<'a> {
         corners: impl Iterator<Item = Vertex>,
         texture: &'a Texture,
         texel_density: f32,
-        glow: bool,
+        blend: Blend,
     ) {
         let mut seen = std::mem::take(&mut self.seen);
         seen.clear();
@@ -387,7 +428,7 @@ impl<'a> View<'a> {
                 polygon = clip(&polygon, side);
             }
         }
-        self.project_all(&polygon, Some(texture), texel_density, glow);
+        self.project_all(&polygon, Some(texture), texel_density, blend);
     }
 
     fn project_all(
@@ -395,7 +436,7 @@ impl<'a> View<'a> {
         polygon: &[Seen],
         texture: Option<&'a Texture>,
         texel_density: f32,
-        glow: bool,
+        blend: Blend,
     ) {
         let projected: Vec<_> = polygon.iter().map(|point| self.project(point)).collect();
         let Some((first, rest)) = projected.split_first() else { return };
@@ -404,7 +445,7 @@ impl<'a> View<'a> {
             corners: [*first, pair[0], pair[1]],
             texture,
             density,
-            glow,
+            blend,
         }));
     }
 
@@ -466,8 +507,8 @@ impl Band<'_> {
             let row = (y - self.top) * self.width;
             for x in covered(&xs, weights(xs.start), slopes) {
                 let weights = weights(x);
-                // Triangles of a polygon share this edge; light must not be added twice.
-                let shared = triangle.glow && weights[2] <= 0.0;
+                // Triangles of a polygon share this edge; colors must not be mixed twice.
+                let shared = triangle.blend != Blend::Hide && weights[2] <= 0.0;
                 if shared || weights.iter().any(|&w| w < 0.0) {
                     continue;
                 }
@@ -486,11 +527,13 @@ impl Band<'_> {
                 let texel = texture.sample(u, v, triangle.density * distance);
                 let Some(color) = texel else { continue };
                 let color = shade(color, value(3) * distance);
-                if triangle.glow {
-                    self.pixels[at] = add(self.pixels[at], color);
-                } else {
-                    self.depth[at] = inverse;
-                    self.pixels[at] = color;
+                match triangle.blend {
+                    Blend::Hide => (self.depth[at], self.pixels[at]) = (inverse, color),
+                    Blend::Add => self.pixels[at] = add(self.pixels[at], color),
+                    Blend::Whiten => {
+                        let part = (color & 0xff) as f32 / 255.0;
+                        self.pixels[at] = mix(self.pixels[at], 0x00ff_ffff, part);
+                    }
                 }
             }
         }
@@ -540,6 +583,13 @@ fn soften(light: f32) -> f32 {
 fn add(a: u32, b: u32) -> u32 {
     let [a, b] = [a, b].map(u32::to_be_bytes);
     u32::from_be_bytes(std::array::from_fn(|i| a[i].saturating_add(b[i])))
+}
+
+/// The second color takes the place of a part of the first one.
+fn mix(a: u32, b: u32, part: f32) -> u32 {
+    let [a, b] = [a, b].map(u32::to_be_bytes);
+    let channel = |i: usize| f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * part;
+    u32::from_be_bytes(std::array::from_fn(|i| channel(i) as u8))
 }
 
 /// Cuts off what is on the wrong side of a plane.
@@ -656,6 +706,23 @@ mod tests {
         assert_eq!(look(&near, 50.0, 0.0), 0x0000_c800, "without what is before it");
         assert_eq!(look(&there, 50.0, 30.0), 0x00c8_0000, "beside it");
         assert_eq!(look(&there, 95.0, 0.0), 0x00c8_0000, "behind a wall");
+    }
+
+    #[test]
+    fn water_is_transparent() {
+        let mut frame = Frame::new(9, 9);
+        for (distance, expected) in [(50.0, 0x00e3_8080), (95.0, 0x00c8_0000)] {
+            let scene = Scene {
+                surfaces: vec![wall(90.0, 0, 1.0)],
+                water: vec![wall(distance, 1, 0.0)],
+                textures: vec![Texture::solid([200, 0, 0]), Texture::solid([128; 3])],
+                ..Scene::default()
+            };
+            let actors = Actors::default();
+            frame.draw(&[Part { scene: &scene, actors, camera: CAMERA, opening: None }], 0.0, 0.0);
+            assert_eq!(frame.pixels[40], expected);
+        }
+        assert_eq!(mix(0x0000_ff00, 0x00ff_0000, 0.0), 0x0000_ff00);
     }
 
     #[test]

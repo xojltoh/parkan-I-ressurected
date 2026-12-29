@@ -307,4 +307,10 @@ Color 0 is the shadow.
 ## Not decoded yet
 
 - `EVE`, `ROB`: commented text, space events and dialogue.
-- `*.DBN`: star map. `*.FAD`, `*.ALF`: probably shading and blending tables.
+- `*.DBN`: star map.
+- `*.FAD`: 64 rows of 256 colors, a table for ever more light or haze. That of
+  `WATER.FAD` goes to a light grey: what is far away under water.
+- `*.ALF`: 33 rows of 256 colors, from the color itself to white (or red...).
+  Pixels of water and glass (floors of kind 200, `WATER_01.A8` and `GLASS.A`)
+  are no colors but rows of `WATER.ALF`. These floors stop nobody: in
+  `I_STAN04` two pools are joined by a tunnel below.
