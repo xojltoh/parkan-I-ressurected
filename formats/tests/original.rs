@@ -7,7 +7,6 @@ use parkan_formats::dialogue::Dialogue;
 use parkan_formats::film::Film;
 use parkan_formats::font::Font;
 use parkan_formats::image::{is_texture, parse_texture};
-use parkan_formats::indeo3;
 use parkan_formats::level::Level;
 use parkan_formats::lighting::Lighting;
 use parkan_formats::model::Model;
@@ -140,7 +139,7 @@ fn data_of_the_space_game() -> Result<()> {
 #[ignore = "needs an original installation"]
 fn films() -> Result<()> {
     let folder = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?).join("MUSIC");
-    let mut names = Vec::new();
+    let mut count = 0;
     for entry in fs::read_dir(folder)? {
         let path = entry?.path();
         if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("nav")) {
@@ -156,14 +155,17 @@ fn films() -> Result<()> {
             sound < pictures + 300 && pictures < sound + 1300,
             "{path:?}: {sound} and {pictures} ms"
         );
-        if &film.codec == b"iv32" {
-            let mut decoder = indeo3::Decoder::new(film.width, film.height)?;
-            for i in 0..film.len() {
-                decoder.decode(&film.picture(i)?).with_context(name)?;
+        match film.decoder()? {
+            Some(mut decoder) => {
+                for i in 0..film.len() {
+                    decoder.decode(&film.picture(i)?).with_context(name)?;
+                }
+                count += 1;
             }
-            names.push(path);
+            None => assert_eq!(&film.codec, b"iv41", "{path:?}"),
         }
     }
-    assert_eq!(names.len(), 50);
+    // The introduction differs between languages.
+    assert!(matches!(count, 50 | 54), "{count} films");
     Ok(())
 }

@@ -104,19 +104,21 @@ Header of 100 bytes, integers little-endian:
 |---|---|---|
 | 0 | 4 bytes | `Navi` |
 | 4 | u32 | number of pictures, one less than in the table |
-| 20 | 4 bytes | codec: `iv32`, or `iv41` for `INTRO1`, `INTRO2`, `TEXT_1`, `TEXT_2` |
+| 20 | 4 bytes | codec: `iv32`; in `INTRO1`, `INTRO2`, `TEXT_1`, `TEXT_2` `iv41` (English) or `iv32` and `mrle` (Russian) |
 | 28 | 40 bytes | `BITMAPINFOHEADER`; width at 32, height at 36 |
 | 68 | u32 | milliseconds for each picture |
+| 60 | u32 | colors in the palette, only for `mrle` |
 | 72 | u32 | entries of the table |
 | 80 | 16 bytes | `WAVEFORMAT`: 1 (PCM), channels, rate at 84, bits at 94 |
 
-Then 20 bytes for each picture: where its sound is, where the picture is, flags
+Then the palette, 4 bytes for each color: blue, green, red, 0. Then 20 bytes
+for each picture: where its sound is, where the picture is, flags
 (4: needs no other), size of the picture, size of the sound. Four seconds of
 sound come first, then pictures and sound by turns. `INTRO*`, `INDOOR`,
 `OUTDOOR`, `DEATH*` and `FINAL` have 480 lines, the others 248, for the window
 of the cockpit.
 
-`formats/src/indeo3.rs` decodes `iv32`; all 50 films were compared with FFmpeg
+`formats/src/runs.rs` decodes `mrle`, `formats/src/indeo3.rs` `iv32`; all 50 films were compared with FFmpeg
 pixel by pixel and are the same. The code books were measured with made-up
 films in FFmpeg.
 

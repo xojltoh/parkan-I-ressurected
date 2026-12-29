@@ -1,5 +1,6 @@
 //! Films: `MUSIC/*.NAV`, with a table of where the pictures and their sound are.
 
+use crate::{indeo3, runs};
 use anyhow::{Context, Result, ensure};
 use std::io::{Read, Seek, SeekFrom};
 
@@ -23,6 +24,32 @@ pub struct Film<R> {
     /// Samples of 16 bits in a second, for each channel.
     pub rate: u32,
     parts: Vec<Part>,
+    /// Of films with few colors.
+    palette: Vec<[u8; 3]>,
+}
+
+/// The picture that is seen, which the next one changes.
+pub enum Decoder {
+    Indeo(indeo3::Decoder),
+    Runs(runs::Decoder),
+}
+
+impl Decoder {
+    /// Pictures have to come in their order.
+    pub fn decode(&mut self, picture: &[u8]) -> Result<()> {
+        match self {
+            Self::Indeo(decoder) => decoder.decode(picture),
+            Self::Runs(decoder) => decoder.decode(picture),
+        }
+    }
+
+    /// The pixels: red, green and blue.
+    pub fn colors(&self) -> Vec<[u8; 3]> {
+        match self {
+            Self::Indeo(decoder) => decoder.colors(),
+            Self::Runs(decoder) => decoder.colors(),
+        }
+    }
 }
 
 struct Part {
@@ -47,6 +74,10 @@ impl<R: Read + Seek> Film<R> {
         ensure!(matches!(channels, 1 | 2) && rate > 0, "the sound is of an unknown kind");
         let pause = long(&header, 68);
         ensure!((1..=1000).contains(&pause), "a picture takes {pause} milliseconds");
+        let colors = usize::try_from(long(&header, 60))?;
+        ensure!(colors <= 256, "{colors} colors are too many");
+        let mut palette = vec![0; colors * 4];
+        file.read_exact(&mut palette).context("the palette is too short")?;
         let mut table = vec![0; count * ENTRY];
         file.read_exact(&mut table).context("the table is too short")?;
         let part = |entry: &[u8; ENTRY]| Part {
@@ -61,7 +92,20 @@ impl<R: Read + Seek> Film<R> {
             pause,
             channels,
             rate,
+            palette: palette.as_chunks().0.iter().map(|&[b, g, r, _]| [r, g, b]).collect(),
             parts: table.as_chunks().0.iter().map(part).collect(),
+        })
+    }
+
+    /// Nothing if the codec is not known.
+    pub fn decoder(&self) -> Result<Option<Decoder>> {
+        let size = (self.width, self.height);
+        Ok(match &self.codec {
+            b"iv32" => Some(Decoder::Indeo(indeo3::Decoder::new(size.0, size.1)?)),
+            b"mrle" => {
+                Some(Decoder::Runs(runs::Decoder::new(size.0, size.1, self.palette.clone())?))
+            }
+            _ => None,
         })
     }
 
@@ -127,6 +171,7 @@ mod tests {
         assert_eq!((film.picture(0)?, film.picture(1)?), (vec![7, 8, 9], vec![6]));
         assert_eq!(film.sound()?, [1, 2, -1]);
         assert!(film.picture(2).is_err());
+        assert!(film.decoder()?.is_some());
         Ok(())
     }
 

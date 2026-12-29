@@ -4,7 +4,6 @@ use anyhow::{Context, Result, bail, ensure};
 use parkan_formats::archive::Archive;
 use parkan_formats::film::Film;
 use parkan_formats::image::{self, Palette};
-use parkan_formats::indeo3;
 use parkan_formats::sprite::{self, Sprite};
 use std::io::BufReader;
 use std::path::Path;
@@ -106,8 +105,8 @@ fn film(file: &str, dir: &Path) -> Result<()> {
     let mut reel = Film::open(BufReader::new(input)).with_context(|| format!("open {file}"))?;
     let codec = String::from_utf8_lossy(&reel.codec).into_owned();
     println!("{codec}, {} by {}, {} pictures", reel.width, reel.height, reel.len());
-    ensure!(codec == "iv32", "pictures of {codec} cannot be read yet");
-    let mut decoder = indeo3::Decoder::new(reel.width, reel.height)?;
+    let mut decoder =
+        reel.decoder()?.with_context(|| format!("pictures of {codec} cannot be read yet"))?;
     fs::create_dir_all(dir)?;
     for i in 0..reel.len() {
         decoder.decode(&reel.picture(i)?).with_context(|| format!("picture {i}"))?;

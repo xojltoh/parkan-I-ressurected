@@ -4,16 +4,12 @@ use crate::hud::{SCREEN, scaled};
 use crate::library::find_file;
 use crate::render::Frame;
 use anyhow::{Context, Result, ensure};
-use parkan_formats::film::Film;
-use parkan_formats::indeo3::Decoder;
+use parkan_formats::film::{Decoder, Film};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-/// The only codec there is a decoder for; two of the films with subtitles and
-/// two of the introduction have another.
-const CODEC: &[u8; 4] = b"iv32";
 /// Where the window of the cockpit begins. Films for it are lower than others.
 const WINDOW: usize = 62;
 
@@ -36,11 +32,9 @@ impl Reel {
     /// Nothing if this kind of film cannot be shown.
     fn open(path: &Path) -> Result<Option<Self>> {
         let film = Film::open(BufReader::new(File::open(path)?))?;
-        if film.codec != *CODEC {
-            return Ok(None);
-        }
         ensure!(film.width == SCREEN[0] && film.height <= SCREEN[1], "a film of unknown size");
-        let decoder = Decoder::new(film.width, film.height)?;
+        // The English introduction has a codec that is not known.
+        let Some(decoder) = film.decoder()? else { return Ok(None) };
         let mut reel = Self { film, decoder, decoded: 0, colors: Vec::new(), seconds: 0.0 };
         reel.advance(0.0)?;
         Ok(Some(reel))
