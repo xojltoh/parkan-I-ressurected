@@ -4,7 +4,7 @@ use crate::light;
 use crate::movers;
 use crate::render::Camera;
 use crate::scene::{
-    Gate, Lamp, Scene, Sprite, Surface, Texture, Vertex, WAYPOINTS, start, texel_density,
+    Gate, Lamp, Scene, Screen, Sprite, Surface, Texture, Vertex, WAYPOINTS, start, texel_density,
 };
 use crate::walk::{EYE_HEIGHT, Solid};
 use anyhow::{Context, Result};
@@ -112,10 +112,15 @@ impl Library {
             let texture = if let Some(&index) = known.get(name) {
                 index
             } else {
-                let texture = self.texture(&self.textures, name, None)?;
-                scene.textures.push(texture);
-                known.insert(name, scene.textures.len() - 1);
-                scene.textures.len() - 1
+                let first = scene.textures.len();
+                // Some archives lack the first ones.
+                let exists = |frame: &String| frame == name || self.textures.find(frame).is_some();
+                for frame in frames(name).into_iter().filter(exists) {
+                    scene.textures.push(self.texture(&self.textures, &frame, None)?);
+                }
+                scene.textures[first].frames = scene.textures.len() - first;
+                known.insert(name, first);
+                first
             };
             let corners: Vec<_> = polygon
                 .corners
@@ -141,6 +146,11 @@ impl Library {
         let lamps = self.sprites(level, &LAMPS, LAMP_SIZE, &LAMP_PICTURES, &mut scene.textures)?;
         let lamp = |sprite| Lamp { sprite: Sprite { glow: true, ..sprite }, broken: false };
         scene.lamps = lamps.into_iter().map(lamp).collect();
+        for (wall, is_ours) in level.screens() {
+            let [a, _, c, _] = level.positions(wall);
+            let center = std::array::from_fn(|i| f32::midpoint(a[i], c[i]));
+            scene.screens.push(Screen { center, is_ours });
+        }
         for object in &level.objects {
             if NOISES.contains(&object.kind) {
                 let number = usize::try_from(object.kind - NOISES.start() + 1)?;
@@ -189,6 +199,21 @@ impl Library {
         let entry = archive.find(name).with_context(|| format!("no texture {name}"))?;
         Texture::parse(&archive.read(entry)?, &self.palette, transparent)
             .with_context(|| format!("texture {name}"))
+    }
+}
+
+/// The entries of an animated texture: `X.A4` is the last of four.
+fn frames(name: &str) -> Vec<String> {
+    let last = name.rsplit_once('.').and_then(|(stem, end)| {
+        let number = end.strip_prefix(['A', 'a'])?.parse::<u8>().ok()?;
+        (2..=9).contains(&number).then_some((stem, number))
+    });
+    match last {
+        Some((stem, last)) => {
+            let frames = (1..last).map(|frame| format!("{stem}.A{frame}"));
+            frames.chain([name.to_owned()]).collect()
+        }
+        None => vec![name.to_owned()],
     }
 }
 

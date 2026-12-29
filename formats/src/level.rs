@@ -9,6 +9,10 @@ const LIFT_SIDE: i16 = 4;
 /// Kinds of floors that are the top of a lift.
 const LIFTS: RangeInclusive<i16> = 10..=29;
 const LIFT_BOTTOM: i16 = 35;
+/// Kinds of walls that are the screen of a computer, and the one of those in
+/// the player's ship.
+const SCREENS: [i16; 5] = [7, SHIP_SCREEN, 9, 70, 100];
+const SHIP_SCREEN: i16 = 8;
 /// The game's own units in one unit of the vertices.
 const FINE_UNITS: f32 = 70.0;
 
@@ -98,6 +102,12 @@ impl Level {
 
     pub fn polygons(&self) -> impl Iterator<Item = &Polygon> {
         self.walls.iter().chain(&self.floors)
+    }
+
+    /// The walls that are computers, and whether they are the player's.
+    pub fn screens(&self) -> impl Iterator<Item = (&Polygon, bool)> {
+        let screens = self.walls.iter().filter(|wall| SCREENS.contains(&wall.kind));
+        screens.map(|wall| (wall, wall.kind == SHIP_SCREEN))
     }
 
     pub fn positions(&self, polygon: &Polygon) -> [[f32; 3]; 4] {

@@ -1,7 +1,7 @@
 //! The interactive window.
 
 use crate::game::{Noise, Tone, WEAPONS};
-use crate::hud::Hud;
+use crate::hud::{Hud, SCREEN};
 use crate::render::Frame;
 use crate::save::{self, SLOTS, Save};
 use crate::session::{Controls, Session};
@@ -63,6 +63,7 @@ struct App {
     paused: bool,
     options: Options,
     firing: bool,
+    holds_mouse: bool,
     keys: HashSet<KeyCode>,
     frame: Frame,
     last: Instant,
@@ -94,6 +95,7 @@ pub fn run(folder: &Path, level: Option<&str>) -> Result<()> {
         paused: false,
         options: Options { helmet: true, bright: false },
         firing: false,
+        holds_mouse: false,
         keys: HashSet::new(),
         frame: Frame::new(0, 0),
         last: Instant::now(),
@@ -123,7 +125,6 @@ impl App {
             .with_title("Parkan")
             .with_inner_size(LogicalSize::new(1024, 768));
         let window = Rc::new(event_loop.create_window(attributes)?);
-        grab(&window, true);
         let context = softbuffer::Context::new(Rc::clone(&window)).map_err(|e| anyhow!("{e}"))?;
         let surface = Surface::new(&context, window).map_err(|e| anyhow!("{e}"))?;
         self.surface = Some(surface);
@@ -209,8 +210,41 @@ impl App {
         }
         self.paused = paused;
         self.firing = false;
-        if let Some(surface) = &self.surface {
-            grab(surface.window(), !paused);
+    }
+
+    /// The mouse is free while there is something to point at.
+    fn hold_mouse(&mut self) {
+        let holds = !self.paused && !self.voyage.as_ref().is_some_and(Voyage::has_page);
+        if let Some(surface) = &self.surface
+            && self.holds_mouse != holds
+        {
+            self.holds_mouse = holds;
+            grab(surface.window(), holds);
+        }
+    }
+
+    fn click(&mut self) -> Result<()> {
+        if self.paused {
+            self.pause(false);
+        } else if let Some(voyage) = self.voyage.as_mut().filter(|voyage| voyage.has_page()) {
+            return voyage.click(&mut self.session);
+        } else {
+            self.firing = true;
+        }
+        Ok(())
+    }
+
+    /// The place on the screen the game was made for.
+    fn point(&mut self, x: f64, y: f64) {
+        let Some(surface) = &self.surface else { return };
+        let size = surface.window().inner_size();
+        let sides = [(x, size.width), (y, size.height)];
+        let mut place = [0, 0];
+        for ((place, full), (at, side)) in place.iter_mut().zip(SCREEN).zip(sides) {
+            *place = (at.max(0.0) as usize * full / (side as usize).max(1)).min(full - 1);
+        }
+        if let Some(voyage) = &mut self.voyage {
+            voyage.point(place);
         }
     }
 
@@ -304,6 +338,7 @@ impl App {
 
     fn redraw(&mut self) -> Result<()> {
         self.advance()?;
+        self.hold_mouse();
         let Some(surface) = &mut self.surface else { return Ok(()) };
         let size = surface.window().inner_size();
         let (Some(width), Some(height)) =
@@ -435,12 +470,14 @@ impl ApplicationHandler for App {
                 self.pause(true);
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                if self.paused && state == ElementState::Pressed {
-                    self.pause(false);
-                } else {
-                    self.firing = state == ElementState::Pressed;
+                if state == ElementState::Released {
+                    self.firing = false;
+                    return;
                 }
+                let result = self.click();
+                self.check(event_loop, result);
             }
+            WindowEvent::CursorMoved { position, .. } => self.point(position.x, position.y),
             WindowEvent::MouseWheel { delta, .. } if !self.paused => {
                 let up = match delta {
                     MouseScrollDelta::LineDelta(_, lines) => lines,

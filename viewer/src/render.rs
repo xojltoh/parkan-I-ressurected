@@ -135,7 +135,7 @@ impl Frame {
             {
                 continue;
             }
-            view.level(part, min_light);
+            view.level(part, min_light, seconds);
             view.sprites(part, false, seconds);
             triangles.append(&mut view.triangles);
         }
@@ -267,7 +267,8 @@ impl<'a> View<'a> {
         }
     }
 
-    fn level(&mut self, part: &Part<'a>, min_light: f32) {
+    fn level(&mut self, part: &Part<'a>, min_light: f32, seconds: f32) {
+        let turn = (seconds * FRAMES_PER_SECOND) as usize;
         let Part { scene, actors, .. } = part;
         let door = part.opening.and_then(|(_, door)| door);
         for surface in &scene.surfaces {
@@ -281,7 +282,8 @@ impl<'a> View<'a> {
                 let light = soften(corner.light + near).max(min_light);
                 Vertex { position, light, ..*corner }
             });
-            let texture = &scene.textures[surface.texture];
+            let first = surface.texture;
+            let texture = &scene.textures[first + turn % scene.textures[first].frames];
             self.polygon(corners, texture, surface.texel_density, false);
         }
         for surface in &actors.surfaces {

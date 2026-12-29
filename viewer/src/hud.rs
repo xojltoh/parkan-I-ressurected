@@ -5,7 +5,7 @@ use crate::library::{Library, open_archive};
 use crate::render::Frame;
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
-use parkan_formats::font::Font;
+use parkan_formats::font::{Font, encode};
 use parkan_formats::image::Palette;
 use parkan_formats::sprite::Sprite;
 use std::path::Path;
@@ -109,7 +109,11 @@ pub fn sprite(archive: &Archive, name: &str) -> Result<Sprite> {
 
 /// Draws a picture where it belongs on the screen.
 pub fn paint(frame: &mut Frame, sprite: &Sprite, palette: &Palette) {
-    let [left, top] = [sprite.left, sprite.top].map(|side| usize::try_from(side).unwrap_or(0));
+    let place = [sprite.left, sprite.top].map(|side| usize::try_from(side).unwrap_or(0));
+    paint_at(frame, sprite, place, palette);
+}
+
+pub fn paint_at(frame: &mut Frame, sprite: &Sprite, [left, top]: [usize; 2], palette: &Palette) {
     let width = frame.width;
     // Where the pixels of a row belong, which is the same for all rows.
     let columns: Vec<_> = (0..sprite.width).map(|x| scaled(left + x, width, 0)).collect();
@@ -129,8 +133,8 @@ pub fn paint(frame: &mut Frame, sprite: &Sprite, palette: &Palette) {
 
 pub fn text(frame: &mut Frame, font: &Font, at: [usize; 2], color: u32, line: &str) {
     let mut x = at[0];
-    for byte in line.bytes() {
-        let glyph = &font.glyphs[usize::from(byte)];
+    for letter in line.chars() {
+        let glyph = &font.glyphs[usize::from(encode(letter))];
         for dot in &glyph.dots {
             // Color 0 is the shadow.
             let color = if dot.color == 0 { 0 } else { color };
@@ -141,8 +145,28 @@ pub fn text(frame: &mut Frame, font: &Font, at: [usize; 2], color: u32, line: &s
 }
 
 pub fn centered(frame: &mut Frame, font: &Font, y: usize, color: u32, line: &str) {
-    let width: usize = line.bytes().map(|c| font.glyphs[usize::from(c)].advance).sum();
-    text(frame, font, [(SCREEN[0].saturating_sub(width)) / 2, y], color, line);
+    text(frame, font, [(SCREEN[0].saturating_sub(width(font, line))) / 2, y], color, line);
+}
+
+pub fn width(font: &Font, line: &str) -> usize {
+    line.chars().map(|letter| font.glyphs[usize::from(encode(letter))].advance).sum()
+}
+
+/// Breaks a text into lines of no more than some width.
+pub fn wrap(font: &Font, line: &str, most: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in line.split_whitespace() {
+        let last = lines.last_mut().expect("there is always one");
+        if last.is_empty() {
+            last.push_str(word);
+        } else if width(font, last) + width(font, " ") + width(font, word) <= most {
+            last.push(' ');
+            last.push_str(word);
+        } else {
+            lines.push(word.to_owned());
+        }
+    }
+    lines
 }
 
 /// The gauge picture for a value.

@@ -28,6 +28,14 @@ pub struct Scene {
     pub threshold: Option<Threshold>,
     pub gates: Vec<Gate>,
     pub places: Places,
+    pub screens: Vec<Screen>,
+}
+
+/// A computer in a wall.
+pub struct Screen {
+    pub center: Point,
+    /// It is the one of the player's ship.
+    pub is_ours: bool,
 }
 
 /// The way out for a player who stands before an open gate.
@@ -105,6 +113,8 @@ pub struct Vertex {
 /// Mip levels, the largest first.
 pub struct Texture {
     levels: Vec<Mip>,
+    /// How many textures are shown in turns, this one and those after it.
+    pub frames: usize,
 }
 
 struct Mip {
@@ -139,7 +149,7 @@ impl Texture {
                     .collect(),
             })
             .collect();
-        Ok(Self { levels })
+        Ok(Self { levels, frames: 1 })
     }
 
     /// With smaller copies to be seen from afar.
@@ -151,12 +161,12 @@ impl Texture {
             let pixels = pixels.collect();
             levels.push(Mip { width, height, pixels });
         }
-        Self { levels }
+        Self { levels, frames: 1 }
     }
 
     #[cfg(test)]
     pub fn solid(color: [u8; 3]) -> Self {
-        Self { levels: vec![Mip { width: 1, height: 1, pixels: vec![Some(color)] }] }
+        Self { levels: vec![Mip { width: 1, height: 1, pixels: vec![Some(color)] }], frames: 1 }
     }
 
     pub fn width(&self) -> f32 {
@@ -389,7 +399,7 @@ mod tests {
                 .map(|i| Some([base + u8::try_from(i).unwrap_or(0); 3]))
                 .collect(),
         };
-        let texture = Texture { levels: vec![mip(2, 0), mip(1, 100)] };
+        let texture = Texture { levels: vec![mip(2, 0), mip(1, 100)], frames: 1 };
         assert_eq!(texture.sample(0.75, 0.25, 1.0), Some([1; 3]));
         assert_eq!(texture.sample(-0.25, 5.75, 1.0), Some([3; 3]));
         assert_eq!(texture.sample(0.75, 0.25, 2.0), Some([100; 3]));

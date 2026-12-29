@@ -529,10 +529,25 @@ impl Campaign {
         Ok(())
     }
 
+    /// Whether there is a plant for `renew_robots`.
+    pub fn can_renew(&self, stay: &Stay) -> bool {
+        Self::colony(stay).is_some_and(|planet| self.map.planets[planet].plant > 0)
+    }
+
+    /// Takes a robot apart again; tells whether there was one.
+    pub fn undo_renewal(&mut self) -> bool {
+        let items = &mut self.flight.player.items;
+        let has_one = items[EMBRYO] > 0;
+        if has_one {
+            items[EMBRYO] -= 1;
+            items[CORPSE] += 2;
+        }
+        has_one
+    }
+
     /// Makes one robot out of two broken ones.
     pub fn renew_robots(&mut self, stay: &Stay) -> Result<(), NoDeal> {
-        let planet = Self::colony(stay).ok_or(NoDeal::NotSold)?;
-        if self.map.planets[planet].plant == 0 {
+        if !self.can_renew(stay) {
             return Err(NoDeal::NotSold);
         }
         let items = &mut self.flight.player.items;

@@ -74,4 +74,4 @@ number if it is below 18. `DEATH` in space, `DEATHW` on foot, `FINAL` in Argus.
 A key ends all that follow each other.
 
 How robots and things are spread over the levels of a station is made up, and
-that the computer is reached with a key once a level is safe.
+that a computer can be used only once a level is safe.

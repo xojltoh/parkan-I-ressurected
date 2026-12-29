@@ -12,6 +12,7 @@ pub mod level;
 pub mod lighting;
 mod lzhuf;
 mod lzss;
+pub mod manual;
 pub mod model;
 mod runs;
 pub mod scenario;

@@ -1,11 +1,12 @@
 //! What a clan says: `*.ROB` in `SPDIALOG.LIB`, which are text.
 
+use crate::font::decode;
 use anyhow::{Context, Result, ensure};
 
 const MAX_LINES: usize = 100;
 
-/// Lines to choose from, in the encoding of the game.
-pub type Lines = Vec<Vec<u8>>;
+/// Lines to choose from.
+pub type Lines = Vec<String>;
 
 /// Lists of three are for enemies, neutrals and friends.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,7 +61,7 @@ fn section<'a>(lines: &mut impl Iterator<Item = &'a [u8]>) -> Result<Lines> {
     let count = count.with_context(|| format!("no number of lines: {name:?}"))?;
     ensure!((1..=MAX_LINES).contains(&count), "{count} lines in {name:?}");
     (0..count)
-        .map(|_| lines.next().map(<[u8]>::to_vec).with_context(|| format!("{name:?} ends early")))
+        .map(|_| lines.next().map(decode).with_context(|| format!("{name:?} ends early")))
         .collect()
 }
 
@@ -76,10 +77,10 @@ mod tests {
     #[test]
     fn reads_lines_by_topic() -> Result<()> {
         let dialogue = Dialogue::parse(text().as_bytes())?;
-        assert_eq!(dialogue.under_fire[2][1], b"second 2");
-        assert_eq!(dialogue.on_ship[0][0], b"first 3");
-        assert_eq!(dialogue.on_planet[Topic::Mission as usize][1][0], b"first 10");
-        assert_eq!(dialogue.on_planet[Topic::Nothing as usize][1][0], b"first 20");
+        assert_eq!(dialogue.under_fire[2][1], "second 2");
+        assert_eq!(dialogue.on_ship[0][0], "first 3");
+        assert_eq!(dialogue.on_planet[Topic::Mission as usize][1][0], "first 10");
+        assert_eq!(dialogue.on_planet[Topic::Nothing as usize][1][0], "first 20");
         Ok(())
     }
 

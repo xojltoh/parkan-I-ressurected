@@ -60,7 +60,8 @@ lists, each a u16 count followed by its records, packed:
   half of a double one, 5 their other sides, 50 to 59 a gate to another
   level: a door that rises and has no number at 60. If such a wall is only 16
   high, the door is two walls of kind 5 that stand 16 before it. Floors of kind 10 to 29 are lifts: at 64 are f32 lowest and highest
-  position, current position and speed, times 70. Walls of kind 4 are a lift's
+  position, current position and speed, times 70. Walls of kind 7, 9, 70 and 100
+  are computers, kind 8 the one of the player's ship. Walls of kind 4 are a lift's
   sides, floors of kind 35 its bottom and the pit.
 
 - Objects: 3 f32 position, u16 kind, u16 room. Kind 0 is the start, 30 to 33
@@ -128,6 +129,22 @@ Text, `SCENAE` in English and `SCENAR` in Russian. The number of events, then
 for each, one number a line: what triggers it, whether it is active from the
 start, the delay in seconds, ships to create and a table of them, whether
 ships leave or vanish, which, and lines to say.
+
+## Manual: `PARKANE.HLP`, `PARKANR.HLP`
+
+Text in Windows-1251. A line with `~` ends a page, `%NAME.NGB` shows a picture
+of `HELP.LIB`, `$0` is plain text, `$1` a term, `$2` a warning.
+
+## Computers: `COMP.LIB`
+
+Pictures know their place. `FON1` is the screen for texts, `FON2` for trade,
+`FON3` for a colony of the player. Buttons end with G or are part of the screen,
+Y under the mouse, R if there is nothing to do; `_1` to `_3` are for other
+brightness. Texts and what can be pressed are in `viewer/src/terminal.rs`,
+from `10002290` and `10003480` in `WALK3D.DLL`.
+
+An entry of `TEXTURES.LIB` that ends with `.A2` to `.A8` is the last picture of
+an animation.
 
 ## Dialogue: `*.ROB` in `SPDIALOG.LIB`
 

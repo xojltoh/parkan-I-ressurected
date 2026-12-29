@@ -22,6 +22,7 @@ mod session;
 mod sky;
 mod sound;
 mod starchart;
+mod terminal;
 mod voyage;
 mod walk;
 mod window;

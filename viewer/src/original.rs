@@ -6,6 +6,7 @@ use crate::render::{Camera, Frame, Point, dot, subtract};
 use crate::save::Save;
 use crate::scene::Scene;
 use crate::session::{Controls, Session};
+use crate::voyage::Voyage;
 use crate::walk::{floor_below, obstacle};
 use anyhow::{Context, Result, ensure};
 use std::collections::HashSet;
@@ -13,6 +14,7 @@ use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, thread};
+use winit::keyboard::KeyCode;
 
 const STEP: f32 = 1.0 / 30.0;
 const THREADS: usize = 5;
@@ -321,15 +323,42 @@ fn picture(name: &str, frame: &Frame) -> Result<()> {
     }
 }
 
+/// Looks at all that a computer shows.
+fn use_computer(voyage: &mut Voyage, session: &mut Session, place: &str) -> Result<()> {
+    let mut frame = Frame::new(640, 480);
+    session.go_to_screen()?;
+    voyage.press(session, KeyCode::KeyE)?;
+    ensure!(voyage.has_page(), "no computer");
+    let keys = [
+        ("news", KeyCode::PageDown),
+        ("guide", KeyCode::PageUp),
+        ("special", KeyCode::Tab),
+        ("mission", KeyCode::Tab),
+        ("before", KeyCode::Enter),
+        ("trade", KeyCode::ArrowDown),
+        ("goods", KeyCode::ArrowRight),
+        ("bought", KeyCode::Escape),
+        ("after", KeyCode::Escape),
+    ];
+    for (name, key) in keys {
+        session.draw(&mut frame, 0.0);
+        voyage.draw_page(&mut frame, session);
+        picture(&format!("{name}-{place}"), &frame)?;
+        voyage.press(session, key)?;
+        if !voyage.has_page() || voyage.is_in_space() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Lands everywhere in some systems, uses each computer, goes through a gate
 /// if there is one, saves and loads, and flies on.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn the_space_game_can_be_played() -> Result<()> {
-    use crate::voyage::Voyage;
     use parkan_space::flight::{BodyKind, FUEL, Target};
     use parkan_space::vector::{add, scale, unit};
-    use winit::keyboard::KeyCode;
 
     let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
     let mut session = Session::open(&game, "LAB1")?;
@@ -371,17 +400,8 @@ fn the_space_game_can_be_played() -> Result<()> {
             play(&mut session, 1.0)?;
             session.draw(&mut frame, 0.0);
             session.game.remove_robots();
-            voyage.press(&mut session, KeyCode::KeyE)?;
-            ensure!(voyage.has_page(), "no computer in {}", stay.world);
-            for (name, key) in [("computer", KeyCode::Enter), ("trade", KeyCode::Escape)] {
-                session.draw(&mut frame, 0.0);
-                voyage.draw_page(&mut frame, &session);
-                picture(&format!("{name}-{step}-{body}"), &frame)?;
-                voyage.press(&mut session, key)?;
-                if !voyage.has_page() || voyage.is_in_space() {
-                    break;
-                }
-            }
+            use_computer(&mut voyage, &mut session, &format!("{step}-{body}"))
+                .with_context(|| stay.world.clone())?;
             let mut save = session.snapshot();
             save.voyage = Some(voyage.state.clone());
             save.write(folder.path(), 0)?;
@@ -392,7 +412,6 @@ fn the_space_game_can_be_played() -> Result<()> {
                 // Back where the visit began.
                 session.return_to_ship()?;
                 voyage.press(&mut session, KeyCode::KeyE)?;
-                voyage.press(&mut session, KeyCode::ArrowUp)?;
                 voyage.press(&mut session, KeyCode::Enter)?;
                 ensure!(voyage.is_in_space(), "no way back from {}", stay.world);
                 voyage.films.stop();
@@ -433,7 +452,6 @@ fn the_space_game_can_be_played() -> Result<()> {
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn every_place_of_the_space_game_exists() -> Result<()> {
-    use crate::voyage::Voyage;
     use parkan_space::flight::BodyKind;
     use parkan_space::visit::Secret;
 
@@ -464,9 +482,6 @@ fn every_place_of_the_space_game_exists() -> Result<()> {
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn keys_are_enough_to_land_and_fly_on() -> Result<()> {
-    use crate::voyage::Voyage;
-    use winit::keyboard::KeyCode;
-
     let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
     let mut session = Session::open(&game, "LAB1")?;
     let mut voyage = Voyage::open(&game, &session)?;
@@ -508,13 +523,48 @@ fn keys_are_enough_to_land_and_fly_on() -> Result<()> {
     Ok(())
 }
 
+/// The mouse works a computer: a deal that is cancelled leaves no trace.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn a_trade_can_be_cancelled_or_made() -> Result<()> {
+    use parkan_space::flight::{BodyKind, FUEL};
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let campaign = &mut voyage.state.campaign;
+    campaign.flight.player.items[FUEL] = 5000;
+    let planet =
+        campaign.flight.bodies.iter().position(|body| matches!(body.kind, BodyKind::Planet(_)));
+    campaign.stores.iter_mut().for_each(|store| store.stock[0] = 5.0);
+    let stay = campaign.land(planet.context("no planet")?).context("no landing")?;
+    voyage.go_aboard(&mut session, stay)?;
+    voyage.films.stop();
+    session.go_to_screen()?;
+    voyage.press(&mut session, KeyCode::KeyE)?;
+    let mut click = |voyage: &mut Voyage, x, y| {
+        voyage.point([x, y]);
+        voyage.click(&mut session)
+    };
+    let missiles = |voyage: &Voyage| voyage.state.campaign.flight.player.items[0];
+    let old = missiles(&voyage);
+    // To the trade, buy one, and cancel; then again, and accomplish it.
+    for (end, bought) in [([516, 95], 0), ([236, 327], 1)] {
+        click(&mut voyage, 240, 326)?;
+        click(&mut voyage, 380, 248)?;
+        ensure!(missiles(&voyage) == old + 1, "nothing was bought");
+        click(&mut voyage, end[0], end[1])?;
+        ensure!(missiles(&voyage) == old + bought, "the end is wrong");
+    }
+    click(&mut voyage, 516, 95)?;
+    ensure!(!voyage.has_page(), "the computer is still on");
+    Ok(())
+}
+
 /// Films come with landings, docking and death, and a key leaves them out.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn films_are_shown_on_the_way() -> Result<()> {
-    use crate::voyage::Voyage;
-    use winit::keyboard::KeyCode;
-
     let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
     let mut session = Session::open(&game, "LAB1")?;
     let mut voyage = Voyage::open(&game, &session)?;

@@ -9,6 +9,7 @@ use parkan_formats::font::Font;
 use parkan_formats::image::{is_texture, parse_texture};
 use parkan_formats::level::Level;
 use parkan_formats::lighting::Lighting;
+use parkan_formats::manual;
 use parkan_formats::model::Model;
 use parkan_formats::scenario;
 use parkan_formats::script::Script;
@@ -167,5 +168,20 @@ fn films() -> Result<()> {
     }
     // The introduction differs between languages.
     assert!(matches!(count, 50 | 54), "{count} films");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_manual_has_its_pictures() -> Result<()> {
+    let manual = read("PARKANE.HLP").or_else(|_| read("PARKANR.HLP"))?;
+    let pages = manual::parse(&manual)?;
+    let library = archive("HELP.LIB")?;
+    let pictures: Vec<_> = pages.iter().filter_map(|page| page.picture.as_deref()).collect();
+    for name in &pictures {
+        let entry = library.find(name).with_context(|| format!("no {name}"))?;
+        Sprite::parse(&library.read(entry)?).with_context(|| (*name).to_owned())?;
+    }
+    ensure!(pages.len() > 20 && pictures.len() > 10, "{} pages", pages.len());
     Ok(())
 }

@@ -19,6 +19,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const SPEED: f32 = 450.0;
 const FAST: f32 = 2.0;
 const SHIP_REACH: f32 = 500.0;
+/// How near one must be to use a computer.
+const SCREEN_REACH: f32 = 260.0;
 
 pub struct Session {
     pub library: Library,
@@ -194,6 +196,37 @@ impl Session {
         let away = subtract(self.camera.position, self.entrance);
         self.station.as_ref().is_none_or(|station| station.zone == 0)
             && dot(away, away) < SHIP_REACH * SHIP_REACH
+    }
+
+    /// Whether the computer the player stands at is the one of the ship.
+    pub fn screen(&self) -> Option<bool> {
+        let near = self.scene.screens.iter().filter(|screen| {
+            let away = subtract(self.camera.position, screen.center);
+            dot(away, away) < SCREEN_REACH * SCREEN_REACH
+        });
+        near.map(|screen| screen.is_ours).next()
+    }
+
+    /// Puts the player before the nearest computer that is not the ship's.
+    #[cfg(test)]
+    pub fn go_to_screen(&mut self) -> Result<()> {
+        let world = &self.station.as_ref().context("no station")?.world;
+        for (zone, level) in world.zones.iter().map(|zone| zone.level.clone()).enumerate() {
+            let (scene, _) = self.library.load(&level)?;
+            let Some(screen) = scene.screens.iter().find(|screen| !screen.is_ours) else {
+                continue;
+            };
+            let center = screen.center;
+            self.station.as_mut().context("no station")?.zone = zone;
+            self.open_level(position(&self.names, &level)?)?;
+            self.game.remove_robots();
+            self.camera.position = center;
+            return Ok(());
+        }
+        // Moons have none.
+        let name = &self.station.as_ref().context("no station")?.name;
+        ensure!(name.starts_with("SAT"), "no computer");
+        self.return_to_ship()
     }
 
     /// Puts the player where the visit began.

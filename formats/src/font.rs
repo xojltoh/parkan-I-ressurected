@@ -30,6 +30,28 @@ pub struct Dot {
     pub color: u8,
 }
 
+/// Text of the game's files, which is in Windows-1251. What is no letter
+/// there becomes a control character, so that `encode` finds it again.
+pub fn decode(text: &[u8]) -> String {
+    let letter = |&byte: &u8| match byte {
+        0xa8 => 'Ё',
+        0xb8 => 'ё',
+        0xc0.. => char::from_u32(0x410 + u32::from(byte - 0xc0)).unwrap_or('?'),
+        _ => char::from(byte),
+    };
+    text.iter().map(letter).collect()
+}
+
+/// The number of the glyph for a letter.
+pub fn encode(letter: char) -> u8 {
+    match letter {
+        'Ё' => 0xa8,
+        'ё' => 0xb8,
+        'А'..='я' => u8::try_from(u32::from(letter) - 0x410 + 0xc0).unwrap_or(b'?'),
+        _ => u8::try_from(letter).unwrap_or(b'?'),
+    }
+}
+
 impl Font {
     pub fn parse(data: &[u8]) -> Result<Self> {
         ensure!(data.len() >= HEADER + GLYPHS * 8, "truncated font");
@@ -102,6 +124,14 @@ mod tests {
         }
         data.extend(runs);
         data
+    }
+
+    #[test]
+    fn every_glyph_has_its_letter() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        assert_eq!(decode(&bytes).chars().map(encode).collect::<Vec<_>>(), bytes);
+        assert_eq!(decode(&[0xcf, 0xe0, 0xf0, 0xea, 0xe0, 0xed]), "Паркан");
+        assert_eq!(encode('語'), b'?');
     }
 
     #[test]

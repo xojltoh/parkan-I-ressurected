@@ -1,6 +1,8 @@
 //! The whole game: flying through space, and going aboard what is there.
 //! Knows nothing of windows, like the indoor game.
 
+mod computer;
+
 use crate::cockpit::{Cockpit, Displays, clock};
 use crate::film::Projector;
 use crate::game::Tone;
@@ -10,16 +12,18 @@ use crate::render::Frame;
 use crate::session::{Session, seed};
 use crate::sky::Sky;
 use crate::starchart::Chart;
+use crate::terminal::Terminal;
 use anyhow::{Context, Result};
+use computer::Use;
 use parkan_formats::font::Font;
 use parkan_formats::scenario;
 use parkan_formats::starmap::StarMap;
 use parkan_space::campaign::{Campaign, NoJump};
-use parkan_space::flight::{Event, HATE, ITEMS};
-use parkan_space::names::{self, ITEM_LIST};
+use parkan_space::flight::{Event, ITEMS};
+use parkan_space::names;
 use parkan_space::player::{Controls, Shares};
 use parkan_space::vector::{Vector, distance};
-use parkan_space::visit::{Place, Secret, Stay};
+use parkan_space::visit::{Place, Stay};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::fs;
@@ -70,7 +74,7 @@ pub const HELP: [&str; 17] = [
     "F SHIELD+ENGINE  H GUN+RADAR  P RADAR+ENGINE  R RADAR",
     "",
     "ON FOOT: W A S D, MOUSE, SPACE, SHIFT, 1 2 3 4",
-    "E: COMPUTER, TRADE, BACK TO THE SHIP",
+    "E: COMPUTER, OR BACK TO THE SHIP WHERE YOU CAME IN",
     "",
     "ESC: CONTINUE     ENTER: START AGAIN     Q: QUIT",
     "LEFT, RIGHT: CHOOSE ONE OF TEN SAVED GAMES",
@@ -111,22 +115,7 @@ enum Page {
     Chart(Chart),
     Notes,
     Text(String),
-    Computer,
-    Trade,
-}
-
-/// What a line of a page does.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Choice {
-    Trade,
-    Repair,
-    Renew,
-    Mission,
-    TimeMachine,
-    Teleport,
-    Shield,
-    Leave,
-    Goods(usize),
+    Computer(Use),
 }
 
 /// A sound of the space game: its file, and how loud.
@@ -141,7 +130,7 @@ pub struct Voyage {
     small: Font,
     large: Font,
     page: Option<Page>,
-    cursor: usize,
+    terminal: Terminal,
     displays: Displays,
     messages: VecDeque<(String, f32)>,
     /// What was pressed since the last tick.
@@ -177,7 +166,7 @@ impl Voyage {
             small: font(&open_archive(folder, "TOOLS.LIB")?, "SMALL.NFT")?,
             large: font(&session.library.system, "MEDIUM.NFT")?,
             page: None,
-            cursor: 0,
+            terminal: Terminal::open(folder, &session.library)?,
             displays: Displays::default(),
             messages: VecDeque::new(),
             pressed: Controls::default(),
@@ -349,7 +338,7 @@ impl Voyage {
         let relation = self.state.campaign.flight.relations[usize::from(stay.clan)];
         session.visit(&stay, relation)?;
         let name = self.name(&stay);
-        session.game.say(format!("{name}. E: COMPUTER"));
+        session.game.say(format!("{name}. THE COMPUTER IS FURTHER INSIDE"));
         let film = self.arrival_film(&stay);
         self.films.show(film.into_iter().chain(["OUTDOOR.NAV".to_owned()]));
         self.state.stay = Some(stay);
@@ -502,15 +491,6 @@ impl Voyage {
         }
     }
 
-    fn use_computer(&mut self, session: &mut Session) {
-        if session.game.is_guarded() {
-            session.game.say("ROBOTS GUARD THE COMPUTER");
-        } else {
-            self.sounds.push(("CONT.WAV", 0.5));
-            (self.page, self.cursor) = (Some(Page::Computer), 0);
-        }
-    }
-
     fn press_in_page(&mut self, session: &mut Session, key: KeyCode) -> Result<()> {
         if let Some(Page::Chart(chart)) = &mut self.page {
             match key {
@@ -523,27 +503,11 @@ impl Voyage {
             }
             return Ok(());
         }
-        let choices = self.choices(session);
-        match key {
-            KeyCode::Escape | KeyCode::KeyE | KeyCode::KeyN => {
-                let back = matches!(self.page, Some(Page::Trade)) && key == KeyCode::Escape;
-                (self.page, self.cursor) = (back.then_some(Page::Computer), 0);
-            }
-            KeyCode::ArrowDown if !choices.is_empty() => {
-                self.cursor = (self.cursor + 1) % choices.len();
-            }
-            KeyCode::ArrowUp if !choices.is_empty() => {
-                self.cursor = (self.cursor + choices.len() - 1) % choices.len();
-            }
-            KeyCode::Enter | KeyCode::ArrowRight | KeyCode::ArrowLeft => {
-                if let Some(&(choice, _)) = choices.get(self.cursor) {
-                    return self.choose(session, choice, key == KeyCode::ArrowLeft);
-                }
-                if key == KeyCode::Enter {
-                    self.page = None;
-                }
-            }
-            _ => {}
+        if let Some(Page::Computer(_)) = self.page {
+            return self.press_in_computer(session, key);
+        }
+        if matches!(key, KeyCode::Escape | KeyCode::KeyE | KeyCode::KeyN | KeyCode::Enter) {
+            self.page = None;
         }
         Ok(())
     }
@@ -564,50 +528,6 @@ impl Voyage {
         Ok(())
     }
 
-    fn choose(&mut self, session: &mut Session, choice: Choice, back: bool) -> Result<()> {
-        let Some(mut stay) = self.state.stay.take() else { return Ok(()) };
-        let campaign = &mut self.state.campaign;
-        let mut deal = Ok(());
-        match choice {
-            Choice::Trade => (self.page, self.cursor) = (Some(Page::Trade), 0),
-            Choice::Repair => deal = campaign.repair(&stay),
-            Choice::Renew => deal = campaign.renew_robots(&stay),
-            Choice::Mission => campaign.accept_mission(&mut stay),
-            Choice::Goods(item) if back => deal = campaign.sell(&stay, item),
-            Choice::Goods(item) => deal = campaign.buy(&stay, item),
-            Choice::TimeMachine => {
-                campaign.go_back_in_time();
-                stay.secret = None;
-            }
-            Choice::Shield => {
-                campaign.story.finished = true;
-                stay.secret = None;
-                self.page = Some(Page::Text(THE_END.to_owned()));
-                self.films.show(["FINAL.NAV".to_owned()]);
-            }
-            Choice::Leave | Choice::Teleport => {
-                self.state.stay = Some(stay);
-                self.leave(session)?;
-                if choice == Choice::Teleport {
-                    self.teleport()?;
-                }
-                return Ok(());
-            }
-        }
-        self.state.stay = Some(stay);
-        if let Err(error) = deal {
-            self.sounds.push(("ERROR.WAV", 0.6));
-            self.say(error.text());
-        } else {
-            self.sounds.push(("CLICK.WAV", 0.6));
-        }
-        for message in std::mem::take(&mut self.state.campaign.messages) {
-            self.say(message);
-        }
-        self.cursor = self.cursor.min(self.choices(session).len().saturating_sub(1));
-        Ok(())
-    }
-
     /// Goes to the map behind the teleport.
     pub fn teleport(&mut self) -> Result<()> {
         let name = "STARSEC1.DBN";
@@ -616,60 +536,6 @@ impl Voyage {
         let map = StarMap::parse(&data).with_context(|| path.display().to_string())?;
         self.state.campaign.teleport(map);
         self.enter_system()
-    }
-
-    fn choices(&self, session: &Session) -> Vec<(Choice, String)> {
-        let campaign = &self.state.campaign;
-        let Some(stay) = &self.state.stay else { return Vec::new() };
-        match self.page {
-            Some(Page::Trade) => {
-                let price = |price: Option<u32>| match price {
-                    None => "-".to_owned(),
-                    Some(0) => "FREE".to_owned(),
-                    Some(price) => price.to_string(),
-                };
-                let line = |(item, there, cost, pay): (usize, u32, _, _)| {
-                    let own = campaign.flight.player.items[item];
-                    let (name, cost, pay) = (ITEM_LIST[item].name, price(cost), price(pay));
-                    let line =
-                        format!("{name}: {there} HERE, COST {cost}; YOU HAVE {own}, GET {pay}");
-                    (Choice::Goods(item), line)
-                };
-                campaign.goods(stay).into_iter().map(line).collect()
-            }
-            Some(Page::Computer) => {
-                let mut choices = Vec::new();
-                let is_colony = matches!(stay.place, Place::Planet(..)) && stay.secret.is_none();
-                if is_colony {
-                    choices.push((Choice::Trade, "TRADE".to_owned()));
-                }
-                if let Some(price) = campaign.repair_price(stay).filter(|_| is_colony) {
-                    choices.push((Choice::Repair, format!("REPAIR THE SHIP FOR {price}")));
-                }
-                if is_colony && campaign.flight.player.items[parkan_space::economy::CORPSE] >= 2 {
-                    choices.push((Choice::Renew, "MAKE A ROBOT OF TWO BROKEN ONES".to_owned()));
-                }
-                if stay.mission.is_some() {
-                    choices.push((Choice::Mission, "ACCEPT THE MISSION".to_owned()));
-                }
-                let secret = match stay.secret {
-                    Some(Secret::TimeMachine) => {
-                        Some((Choice::TimeMachine, "START THE TIME MACHINE"))
-                    }
-                    Some(Secret::Teleport) => Some((Choice::Teleport, "USE THE TELEPORT")),
-                    Some(Secret::Shield) => Some((Choice::Shield, "TURN OFF THE SHIELD")),
-                    Some(Secret::Hegemount) | None => None,
-                };
-                if let Some((choice, text)) = secret.filter(|_| session.game.deeds().cleared) {
-                    choices.push((choice, text.to_owned()));
-                }
-                if session.is_at_ship() {
-                    choices.push((Choice::Leave, "BACK TO THE SHIP".to_owned()));
-                }
-                choices
-            }
-            _ => Vec::new(),
-        }
     }
 
     pub fn draw_film(&self, frame: &mut Frame) {
@@ -696,34 +562,28 @@ impl Voyage {
     pub fn draw_page(&self, frame: &mut Frame, session: &Session) {
         let campaign = &self.state.campaign;
         let (title, body) = match &self.page {
-            None => return,
+            None => {
+                if !self.is_in_space() && session.screen().is_some() {
+                    centered(frame, &self.small, 66, GREEN, "E: COMPUTER");
+                }
+                return;
+            }
             Some(Page::Chart(chart)) => {
                 chart.draw(frame, [&self.small, &self.large], campaign);
                 return;
             }
-            Some(Page::Notes) => {
-                let mission = campaign.mission.iter().map(|mission| &mission.text);
-                let notes = campaign.notes.iter().rev().take(NOTES).chain(mission).cloned();
-                let mut notes: Vec<_> = notes.collect();
-                if notes.is_empty() {
-                    notes.push("NOTHING YET. ASK SHIPS IN ORBIT FOR INFORMATION.".to_owned());
-                }
-                ("NOTES".to_owned(), notes)
+            Some(Page::Computer(computer)) => {
+                let content = self.content(computer, session);
+                self.terminal.draw(frame, &computer.place, &content);
+                return;
             }
-            Some(Page::Text(text)) => ("PARKAN".to_owned(), vec![text.clone()]),
-            Some(Page::Trade) => {
-                let help = "RIGHT, ENTER: BUY     LEFT: SELL     ESC: BACK";
-                (format!("TRADE. YOU HAVE {} FUEL", campaign.fuel()), vec![help.to_owned()])
-            }
-            Some(Page::Computer) => {
-                let Some(stay) = &self.state.stay else { return };
-                (self.name(stay), self.computer_text(stay, session))
-            }
+            Some(Page::Notes) => ("NOTES", self.notes()),
+            Some(Page::Text(text)) => ("PARKAN", vec![text.clone()]),
         };
         for pixel in &mut frame.pixels {
             *pixel = *pixel >> 3 & 0x001f_1f1f;
         }
-        centered(frame, &self.large, 30, GREEN, &title);
+        centered(frame, &self.large, 30, GREEN, title);
         let mut y = 80;
         for paragraph in body {
             for line in wrap(&paragraph) {
@@ -732,48 +592,20 @@ impl Voyage {
             }
             y += 8;
         }
-        for (i, (_, line)) in self.choices(session).iter().enumerate() {
-            let (mark, color) = if i == self.cursor { ("> ", GREEN) } else { ("  ", WHITE) };
-            text(frame, &self.small, [40, y], color, &format!("{mark}{line}"));
-            y += 15;
-        }
         for (i, (message, _)) in self.messages.iter().enumerate() {
             centered(frame, &self.small, 415 + i * 14, GREEN, message);
         }
     }
 
-    fn computer_text(&self, stay: &Stay, session: &Session) -> Vec<String> {
+    fn notes(&self) -> Vec<String> {
         let campaign = &self.state.campaign;
-        let mut lines = vec![stay.news.clone()];
-        if let Place::Planet(_, number) = stay.place {
-            let (planet, store) = (&campaign.map.planets[number], &campaign.stores[number]);
-            let relation = campaign.flight.relations[usize::from(stay.clan)];
-            let attitude = match relation {
-                _ if stay.own => "YOURS",
-                ..HATE => "ENEMIES",
-                HATE..=5 => "NEUTRAL",
-                _ => "FRIENDS",
-            };
-            let clan = names::CLAN_NAMES[usize::from(planet.clan)];
-            lines.push(format!("CLAN {clan}: {attitude}. FUEL: {}.", store.count(8)));
-            lines.push(format!(
-                "MINE: {} OF 5, {} ROBOTS. PLANT: {} OF 8, {} ROBOTS. MINERALS {}, ORGANIC {}.",
-                planet.mine,
-                planet.mine_robots,
-                planet.plant,
-                planet.plant_robots,
-                planet.minerals,
-                planet.organic
-            ));
-            if stay.secret.is_none() {
-                lines.push(campaign.wishes(number));
-            }
+        let mission = campaign.mission.iter().map(|mission| &mission.text);
+        let notes = campaign.notes.iter().rev().take(NOTES).chain(mission).cloned();
+        let mut notes: Vec<_> = notes.collect();
+        if notes.is_empty() {
+            notes.push("NOTHING YET. ASK SHIPS IN ORBIT FOR INFORMATION.".to_owned());
         }
-        lines.extend(stay.mission.iter().map(|mission| mission.text.clone()));
-        if !session.is_at_ship() {
-            lines.push("YOUR SHIP IS WHERE YOU CAME IN.".to_owned());
-        }
-        lines
+        notes
     }
 }
 
