@@ -81,9 +81,9 @@ fn play_levels(next: &AtomicUsize, names: &[String]) -> Result<Tally> {
         tally.deaths += usize::from(session.game.is_over());
 
         let (place, left) = (session.camera, session.game.robots_left());
-        session.snapshot().write(folder.path())?;
+        session.snapshot().write(folder.path(), 0)?;
         session.restart()?;
-        session.load(Save::read(folder.path())?.context("no save")?)?;
+        session.load(Save::read(folder.path(), 0)?.context("no save")?)?;
         ensure!(session.camera == place && session.game.robots_left() == left, "{name} changed");
     }
     Ok(tally)
@@ -381,8 +381,8 @@ fn the_space_game_can_be_played() -> Result<()> {
             }
             let mut save = session.snapshot();
             save.voyage = Some(voyage.state.clone());
-            save.write(folder.path())?;
-            let save = Save::read(folder.path())?.context("no save")?;
+            save.write(folder.path(), 0)?;
+            let save = Save::read(folder.path(), 0)?.context("no save")?;
             voyage.load(save.voyage.clone().context("no voyage")?)?;
             session.load(save)?;
             while !voyage.is_in_space() {

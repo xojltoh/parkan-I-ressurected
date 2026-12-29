@@ -11,7 +11,7 @@ files of an original installation.
 4. **Space game** (done, see `space.md`): star map, flight, fights, colonies,
    trade, missions, contacts, meetings and the story to its end.
 5. **Closer to the original**: its pictures for computers, star map and menus,
-   ten saves instead of one, films of landings; computers and buttons in the
+   films of landings; computers and buttons in the
    levels (`WALK3D.DLL`), dialogue, water.
 6. **Video**: `NAV` (Indeo 3 and 4).
 

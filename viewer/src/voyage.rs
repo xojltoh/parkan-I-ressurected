@@ -1,7 +1,7 @@
 //! The whole game: flying through space, and going aboard what is there.
 //! Knows nothing of windows, like the indoor game.
 
-use crate::cockpit::{Cockpit, Displays};
+use crate::cockpit::{Cockpit, Displays, clock};
 use crate::game::Tone;
 use crate::hud::{GREEN, WHITE, centered, font, text};
 use crate::library::{find_file, open_archive};
@@ -42,7 +42,7 @@ const MOUSE: f64 = 0.02;
 const THE_END: &str = "THE SHIELD OF ARGUS IS DOWN. THE FLEET OF THE EMPIRE ENTERS THE LENTIS SYSTEM, \
     AND COLONEL HIDER IS ARRESTED. THE ROBOTS ARE FREE OF HEGEMOUNT. WELL DONE, PILOT OF PARKAN!";
 
-pub const HELP: [&str; 19] = [
+pub const HELP: [&str; 17] = [
     "ARROWS, MOUSE: TURN     PAGE UP, HOME: ROLL",
     "+ -: SPEED     X, *: BOOST     SPACE: FIRE",
     "ENTER: MISSILE     W: OTHER MISSILE     SHIFT: MINE",
@@ -58,10 +58,8 @@ pub const HELP: [&str; 19] = [
     "ON FOOT: W A S D, MOUSE, SPACE, SHIFT, 1 2 3 4",
     "E: COMPUTER, TRADE, BACK TO THE SHIP",
     "",
-    "ESC: CONTINUE",
-    "ENTER: START AGAIN",
-    "Q: QUIT",
-    "",
+    "ESC: CONTINUE     ENTER: START AGAIN     Q: QUIT",
+    "LEFT, RIGHT: CHOOSE ONE OF TEN SAVED GAMES",
 ];
 
 /// The part of the game that is saved.
@@ -73,6 +71,13 @@ pub struct State {
 }
 
 impl State {
+    pub fn title(&self) -> String {
+        let flight = &self.campaign.flight;
+        let place = names::system(&self.campaign.map, flight.system);
+        let aboard = if self.stay.is_some() { ", ABOARD" } else { "" };
+        format!("{place}{aboard}, {}", clock(flight.time))
+    }
+
     pub fn is_valid(&self) -> bool {
         let map = &self.campaign.map;
         self.campaign.is_valid()

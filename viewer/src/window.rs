@@ -3,7 +3,7 @@
 use crate::game::{Noise, WEAPONS};
 use crate::hud::Hud;
 use crate::render::Frame;
-use crate::save::{self, Save};
+use crate::save::{self, SLOTS, Save};
 use crate::session::{Controls, Session};
 use crate::sound::Speaker;
 use crate::voyage::{self, Voyage};
@@ -52,6 +52,9 @@ struct Options {
 
 struct App {
     session: Session,
+    /// Which saved game F5 and F9 are about, and what is in it.
+    slot: usize,
+    saved: String,
     /// The space game, unless only a level is played.
     voyage: Option<Voyage>,
     hud: Hud,
@@ -80,6 +83,8 @@ pub fn run(folder: &Path, level: Option<&str>) -> Result<()> {
     let mut app = App {
         hud: Hud::open(folder, &session.library)?,
         session,
+        slot: 0,
+        saved: String::new(),
         voyage,
         speaker,
         paused: false,
@@ -162,12 +167,27 @@ impl App {
     fn save(&self) -> Result<()> {
         let mut save = self.session.snapshot();
         save.voyage = self.voyage.as_ref().map(|voyage| voyage.state.clone());
-        save.write(&save::folder()?)
+        save.write(&save::folder()?, self.slot)
+    }
+
+    fn choose_slot(&mut self, slot: usize) {
+        self.slot = slot;
+        let save = save::folder().and_then(|folder| Save::read(&folder, slot));
+        self.saved = match save {
+            Ok(Some(save)) => save.title(),
+            Ok(None) => "EMPTY".to_owned(),
+            Err(error) => {
+                eprintln!("{error:#}");
+                "CANNOT BE READ".to_owned()
+            }
+        };
     }
 
     /// Returns what to tell the player.
     fn load(&mut self) -> Result<&'static str> {
-        let Some(save) = Save::read(&save::folder()?)? else { return Ok("NO SAVED GAME") };
+        let Some(save) = Save::read(&save::folder()?, self.slot)? else {
+            return Ok("NO SAVED GAME");
+        };
         match (&mut self.voyage, &save.voyage) {
             (Some(voyage), Some(state)) => voyage.load(state.clone())?,
             (None, None) => {}
@@ -180,6 +200,9 @@ impl App {
     }
 
     fn pause(&mut self, paused: bool) {
+        if paused && !self.paused {
+            self.choose_slot(self.slot);
+        }
         self.paused = paused;
         self.firing = false;
         if let Some(surface) = &self.surface {
@@ -289,7 +312,9 @@ impl App {
         }
         if self.paused {
             let help = if voyage.is_some() { &voyage::HELP[..] } else { &HELP[..] };
-            self.hud.page(&mut self.frame, "PARKAN", help);
+            let saved = format!("< SAVED GAME {}: {} >", self.slot + 1, self.saved);
+            let lines: Vec<_> = help.iter().copied().chain(["", &saved]).collect();
+            self.hud.page(&mut self.frame, "PARKAN", &lines);
         }
 
         surface.resize(width, height).map_err(|e| anyhow!("{e}"))?;
@@ -323,11 +348,18 @@ impl App {
                 let result = self.load();
                 self.report(result);
             }
-            _ if self.paused => {}
             KeyCode::F5 if !self.is_over() => {
                 let result = self.save();
                 self.report(result.map(|()| "SAVED"));
+                if self.paused {
+                    self.choose_slot(self.slot);
+                }
             }
+            KeyCode::ArrowRight if self.paused => self.choose_slot((self.slot + 1) % SLOTS),
+            KeyCode::ArrowLeft if self.paused => {
+                self.choose_slot((self.slot + SLOTS - 1) % SLOTS);
+            }
+            _ if self.paused => {}
             KeyCode::KeyK | KeyCode::KeyM => {
                 if let Some(speaker) = &mut self.speaker {
                     speaker.toggle_music();

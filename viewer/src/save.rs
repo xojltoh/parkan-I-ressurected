@@ -1,5 +1,5 @@
-//! The saved game: one file in the user's own folder, as the game folder may
-//! be shared or read-only.
+//! Saved games: files in the user's own folder, as the game folder may be
+//! shared or read-only.
 
 use crate::game::Game;
 use crate::render::{Camera, Point};
@@ -11,7 +11,16 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
 const VERSION: u32 = 2;
-const FILE: &str = "save.json";
+/// As many as in the original.
+pub const SLOTS: usize = 10;
+
+fn file(slot: usize) -> String {
+    match slot {
+        // From when there was only one.
+        0 => "save.json".to_owned(),
+        _ => format!("save-{}.json", slot + 1),
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct Save {
@@ -47,9 +56,9 @@ impl Save {
         Self { version, station, level, camera, walker, movers, game, entrance, voyage: None }
     }
 
-    /// Nothing if no game was saved.
-    pub fn read(folder: &Path) -> Result<Option<Self>> {
-        let path = folder.join(FILE);
+    /// Nothing if no game was saved there.
+    pub fn read(folder: &Path, slot: usize) -> Result<Option<Self>> {
+        let path = folder.join(file(slot));
         let name = || path.display().to_string();
         let text = match fs::read(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -63,11 +72,20 @@ impl Save {
     }
 
     /// The old one is kept until the new one is complete.
-    pub fn write(&self, folder: &Path) -> Result<()> {
+    pub fn write(&self, folder: &Path, slot: usize) -> Result<()> {
         fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
-        let (path, new) = (folder.join(FILE), folder.join(format!("{FILE}.new")));
+        let name = file(slot);
+        let (path, new) = (folder.join(&name), folder.join(format!("{name}.new")));
         fs::write(&new, serde_json::to_vec(self)?).with_context(|| new.display().to_string())?;
         fs::rename(&new, &path).with_context(|| path.display().to_string())
+    }
+
+    /// Where the player is, in a few words.
+    pub fn title(&self) -> String {
+        match &self.voyage {
+            Some(state) => state.title(),
+            None => format!("LEVEL {}", self.level),
+        }
     }
 }
 
@@ -102,14 +120,17 @@ mod tests {
     fn saves_are_read_back_and_replaced() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let folder = folder.path().join("new");
-        assert!(Save::read(&folder)?.is_none());
-        save("01A").write(&folder)?;
-        save("01B").write(&folder)?;
-        let read = Save::read(&folder)?.context("no save")?;
+        assert!(Save::read(&folder, 0)?.is_none());
+        save("01A").write(&folder, 0)?;
+        save("01B").write(&folder, 0)?;
+        save("01C").write(&folder, SLOTS - 1)?;
+        let read = Save::read(&folder, 0)?.context("no save")?;
         assert_eq!((read.level.as_str(), read.camera.position), ("01B", [1.0, 2.0, 3.0]));
         assert_eq!(read.station, Some(("LAB1".to_owned(), 4)));
         assert_eq!(read.movers, [0.0, 0.25]);
-        assert_eq!(fs::read_dir(&folder)?.count(), 1);
+        let other = Save::read(&folder, SLOTS - 1)?.context("no other save")?;
+        assert_eq!(other.title(), "LEVEL 01C");
+        assert_eq!(fs::read_dir(&folder)?.count(), 2);
         Ok(())
     }
 
@@ -124,8 +145,8 @@ mod tests {
         ];
         for text in bad {
             assert_ne!(text, good);
-            fs::write(folder.path().join(FILE), text)?;
-            assert!(Save::read(folder.path()).is_err());
+            fs::write(folder.path().join(file(0)), text)?;
+            assert!(Save::read(folder.path(), 0).is_err());
         }
         Ok(())
     }

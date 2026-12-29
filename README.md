@@ -46,8 +46,9 @@ which leads to the jumper, and that to other stars (M). Fuel is money.
 | Space, Shift | jump, run | 1 2 3 4, wheel | weapons |
 | E | computer, trade, back to the ship | H, L | helmet, brightness |
 
-F5 saves and F9 loads the one saved game, which is in your own data folder, not
-in the game folder. K turns the music off, Escape shows help and quits.
+F5 saves and F9 loads. Escape shows help, and there Left and Right choose one
+of ten saved games, which are in your own data folder, not in the game folder.
+K turns the music off.
 
 With the name of a station or level, such as `LAB1`, only that is played, and
 Page Up and Down lead to others. `parkan-data list WLD.LIB` shows the names.
