@@ -4,6 +4,8 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
 
 mod assets;
+#[cfg_attr(not(test), expect(dead_code, reason = "the window does not show space yet"))]
+mod cockpit;
 mod game;
 mod hud;
 mod library;
@@ -11,18 +13,21 @@ mod light;
 mod movers;
 #[cfg(test)]
 mod original;
+mod passage;
 mod render;
 mod robot;
 mod save;
 mod scene;
 mod session;
+#[cfg_attr(not(test), expect(dead_code, reason = "the window does not show space yet"))]
+mod sky;
 mod sound;
 mod walk;
 mod window;
 
 use anyhow::{Context, Result, bail};
 use library::Library;
-use render::{Actors, Camera, Frame};
+use render::{Actors, Camera, Frame, Part};
 use std::path::Path;
 use std::{env, fs};
 
@@ -56,7 +61,8 @@ fn main() -> Result<()> {
             };
             let camera = Camera { yaw: angle(0, start.yaw)?, pitch: angle(1, 0.0)?, ..start };
             let mut frame = Frame::new(960, 720);
-            frame.draw(&scene, &Actors::default(), &camera, 0.0, 0.0);
+            let part = Part { scene: &scene, actors: Actors::default(), camera, opening: None };
+            frame.draw(&[part], 0.0, 0.0);
             save(&frame, Path::new(file))
         }
         _ => bail!("{USAGE}"),

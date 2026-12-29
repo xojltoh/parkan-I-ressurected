@@ -1,9 +1,10 @@
 //! The indoor game: robots, weapons, items and the player's health.
 
 use crate::assets::{Assets, ITEM_KINDS};
+use crate::passage::Passage;
 use crate::render::{Actors, Camera, Light, Point, dot, subtract};
 use crate::robot::{self, KINDS, Robot, SMALLEST};
-use crate::scene::{Scene, Sprite};
+use crate::scene::{Gate, Scene, Sprite};
 use crate::walk::{EYE_HEIGHT, obstacle};
 use parkan_formats::image::Palette;
 use parkan_space::random::Random;
@@ -180,13 +181,43 @@ struct Shot {
     direction: Point,
     age: f32,
     by_player: bool,
+    beyond: Beyond,
 }
+
+/// The gate behind which something is, in the coordinates of the level there.
+type Beyond = Option<usize>;
 
 #[derive(Clone)]
 struct Effect {
     prototype: usize,
     position: Point,
     age: f32,
+    beyond: Beyond,
+}
+
+/// The level the player is in, or one behind an open gate.
+#[derive(Clone, Copy)]
+struct Room<'a> {
+    level: &'a str,
+    scene: &'a Scene,
+    passage: Option<&'a Passage>,
+}
+
+impl Room<'_> {
+    fn beyond(&self) -> Beyond {
+        self.passage.map(|passage| passage.gate)
+    }
+
+    /// Where the player hears something from.
+    fn heard(&self, place: Point) -> Point {
+        self.passage.map_or(place, |passage| passage.outward(place))
+    }
+
+    /// Someone in the level of the player, in the coordinates of this one.
+    fn place(&self, body: Body) -> Body {
+        let feet = self.passage.map_or(body.feet, |passage| passage.inward(body.feet));
+        Body { feet, ..body }
+    }
 }
 
 /// Whom or what a shot hits.
@@ -261,6 +292,31 @@ impl Game {
         self.shots.clear();
         self.effects.clear();
         level.clone_into(&mut self.level);
+        self.prepare(level, scene, player, assets, palette)
+    }
+
+    /// Goes through an open gate, with everything that is in the air. What was
+    /// there is behind the gate `back` now.
+    pub fn pass(&mut self, passage: &Passage) {
+        passage.level.clone_into(&mut self.level);
+        let pass = |beyond: &mut Beyond| {
+            let stays = beyond.is_none_or(|gate| gate == passage.gate);
+            *beyond = if beyond.is_none() { Some(passage.back) } else { None };
+            stays
+        };
+        self.shots.retain_mut(|shot| pass(&mut shot.beyond));
+        self.effects.retain_mut(|effect| pass(&mut effect.beyond));
+    }
+
+    /// Fills a level that will be seen, unless it was seen before.
+    pub fn prepare(
+        &mut self,
+        level: &str,
+        scene: &Scene,
+        player: Point,
+        assets: &mut Assets,
+        palette: &Palette,
+    ) -> anyhow::Result<()> {
         if !self.levels.contains_key(level) {
             let population = Population::new(scene, player, &mut self.random);
             self.levels.insert(level.to_owned(), population);
@@ -300,8 +356,9 @@ impl Game {
         self.message = Some((text.into(), MESSAGE_TIME));
     }
 
-    fn population(&mut self) -> &mut Population {
-        self.levels.entry(self.level.clone()).or_default()
+    fn population(&mut self, level: &str) -> &mut Population {
+        // Filled when it was entered or seen.
+        self.levels.entry(level.to_owned()).or_default()
     }
 
     /// Robots in the level that still work.
@@ -318,12 +375,26 @@ impl Game {
 
     /// Where the feet of robots are.
     pub fn robot_places(&self) -> Vec<Point> {
-        let level = self.levels.get(&self.level);
+        self.robot_places_in(&self.level)
+    }
+
+    pub fn robot_places_in(&self, level: &str) -> Vec<Point> {
+        let level = self.levels.get(level);
         level.into_iter().flat_map(working).map(|robot| robot.body().feet).collect()
     }
 
+    /// So that levels look the same at all times.
+    #[cfg(test)]
+    pub fn remove_robots(&mut self) {
+        self.levels.values_mut().for_each(|level| level.robots.clear());
+    }
+
     pub fn broken_lamps(&self) -> &[usize] {
-        self.levels.get(&self.level).map_or(&[], |level| &level.broken_lamps)
+        self.broken_lamps_in(&self.level)
+    }
+
+    pub fn broken_lamps_in(&self, level: &str) -> &[usize] {
+        self.levels.get(level).map_or(&[], |level| &level.broken_lamps)
     }
 
     pub fn choose_weapon(&mut self, weapon: usize) {
@@ -337,6 +408,7 @@ impl Game {
     pub fn update(
         &mut self,
         scene: &Scene,
+        passages: &[Passage],
         camera: &Camera,
         feet: f32,
         orders: Orders,
@@ -353,8 +425,19 @@ impl Game {
         if orders.fire && !self.is_over() {
             self.fire(scene, camera);
         }
-        self.move_robots(scene, body, seconds);
-        self.move_shots(scene, body, seconds);
+        let level = self.level.clone();
+        let here = Room { level: &level, scene, passage: None };
+        self.move_robots(here, (!self.is_over()).then_some(body), seconds);
+        for passage in passages {
+            let room =
+                Room { level: &passage.level, scene: &passage.scene, passage: Some(passage) };
+            // Whom one cannot see from the gate is hidden from those behind it.
+            let middle = scene.gate(passage.gate).map(Gate::middle);
+            let seen = middle.is_some_and(|m| obstacle(scene, m, camera.position).is_none());
+            let player = (seen && !self.is_over()).then(|| room.place(body));
+            self.move_robots(room, player, seconds);
+        }
+        self.move_shots(here, passages, body, seconds);
         self.effects.iter_mut().for_each(|effect| effect.age += seconds);
         self.effects.retain(|effect| effect.age < 1.2);
         if !self.is_over() {
@@ -390,15 +473,15 @@ impl Game {
             direction: unit(subtract(target, hand)),
             age: 0.0,
             by_player: true,
+            beyond: None,
         });
     }
 
-    fn move_robots(&mut self, scene: &Scene, player: Body, seconds: f32) {
-        let target = (!self.is_over()).then_some(player);
-        let mut population = std::mem::take(self.population());
+    fn move_robots(&mut self, room: Room, target: Option<Body>, seconds: f32) {
+        let mut population = std::mem::take(self.population(room.level));
         for robot in &mut population.robots {
-            let act = robot.update(scene, target, self.mood, &mut self.random, seconds);
-            let place = Some(robot.body().feet);
+            let act = robot.update(room.scene, target, self.mood, &mut self.random, seconds);
+            let place = Some(room.heard(robot.body().feet));
             match act {
                 Some(robot::Act::Speak(sound)) => self.noises.push(Noise { sound, place }),
                 Some(robot::Act::Fire { weapon, shots }) => {
@@ -410,6 +493,7 @@ impl Game {
                         direction,
                         age: 0.0,
                         by_player: false,
+                        beyond: room.beyond(),
                     });
                     self.shots.extend(shots);
                 }
@@ -427,10 +511,10 @@ impl Game {
             }
             !gone
         });
-        *self.population() = population;
+        *self.population(room.level) = population;
     }
 
-    fn move_shots(&mut self, scene: &Scene, player: Body, seconds: f32) {
+    fn move_shots(&mut self, here: Room, passages: &[Passage], player: Body, seconds: f32) {
         let mut shots = std::mem::take(&mut self.shots);
         shots.retain_mut(|shot| {
             let way = WEAPONS[shot.weapon].speed / TICK * seconds;
@@ -438,8 +522,18 @@ impl Game {
             let to = std::array::from_fn(|i| from[i] + shot.direction[i] * way);
             shot.age += seconds;
             shot.position = to;
+            let there = passages.iter().find(|passage| shot.beyond == Some(passage.gate));
+            let room = match there {
+                Some(passage) => {
+                    Room { level: &passage.level, scene: &passage.scene, passage: Some(passage) }
+                }
+                None if shot.beyond.is_none() => here,
+                // The door has closed behind it.
+                None => return false,
+            };
+            let (scene, player) = (room.scene, room.place(player));
             let wall = obstacle(scene, from, to);
-            let robots = &self.levels.get(&self.level).map_or(&[][..], |level| &level.robots);
+            let robots = &self.levels.get(room.level).map_or(&[][..], |level| &level.robots);
             let victim = if shot.by_player {
                 let hits = robots.iter().enumerate().filter(|(_, robot)| !robot.is_broken());
                 let hits = hits.filter_map(|(i, robot)| Some((robot.body().hit(from, to)?, i)));
@@ -452,17 +546,31 @@ impl Game {
                 lamps.filter_map(|(i, lamp)| Some((lamp.body().hit(from, to)?, Victim::Lamp(i))));
             let victim = lamps.chain(victim).min_by(|a, b| a.0.total_cmp(&b.0));
             let victim = victim.filter(|(part, _)| wall.is_none_or(|wall| *part < wall));
-            let Some(part) = victim.map(|(part, _)| part).or(wall) else {
-                return shot.age < SHOT_LIFE;
-            };
+            let end = victim.map(|(part, _)| part).or(wall);
+            if let Some((part, passage)) = leaves(room, passages, from, to)
+                && end.is_none_or(|end| part < end)
+            {
+                shot.position = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * part);
+                if there.is_some() {
+                    shot.position = passage.outward(shot.position);
+                    shot.direction = passage.direction_outward(shot.direction);
+                    shot.beyond = None;
+                } else {
+                    shot.position = passage.inward(shot.position);
+                    shot.direction = passage.direction_inward(shot.direction);
+                    shot.beyond = Some(passage.gate);
+                }
+                return true;
+            }
+            let Some(part) = end else { return shot.age < SHOT_LIFE };
             // A little before the wall, so that all of it can be seen.
             let part = (part * way - 12.0).max(0.0);
             let position = std::array::from_fn(|i| from[i] + shot.direction[i] * part);
-            self.explode(shot.weapon, position);
+            self.explode(shot.weapon, room, position);
             match victim {
-                Some((_, Victim::Robot(i))) => self.damage_robot(i, shot.weapon, player.feet),
+                Some((_, Victim::Robot(i))) => self.damage_robot(room, i, shot.weapon, player.feet),
                 Some((_, Victim::Player)) => self.damage_player(WEAPONS[shot.weapon].damage),
-                Some((_, Victim::Lamp(i))) => self.population().broken_lamps.push(i),
+                Some((_, Victim::Lamp(i))) => self.population(room.level).broken_lamps.push(i),
                 None => {}
             }
             false
@@ -470,25 +578,25 @@ impl Game {
         self.shots = shots;
     }
 
-    fn explode(&mut self, weapon: usize, position: Point) {
+    fn explode(&mut self, weapon: usize, room: Room, position: Point) {
         let Weapon { impact, impact_sound, .. } = WEAPONS[weapon];
-        self.effects.push(Effect { prototype: impact, position, age: 0.0 });
-        self.noises.push(Noise { sound: impact_sound, place: Some(position) });
+        self.effects.push(Effect { prototype: impact, position, age: 0.0, beyond: room.beyond() });
+        self.noises.push(Noise { sound: impact_sound, place: Some(room.heard(position)) });
     }
 
-    fn damage_robot(&mut self, robot: usize, weapon: usize, shooter: Point) {
+    fn damage_robot(&mut self, room: Room, robot: usize, weapon: usize, shooter: Point) {
         self.fight = FIGHT_TIME;
-        let level = self.population();
+        let level = self.population(room.level);
         let robot = &mut level.robots[robot];
         robot.damage(WEAPONS[weapon].damage, BROKEN, shooter);
         if !robot.is_broken() {
             return;
         }
-        let place = Some(robot.body().feet);
+        let place = Some(room.heard(robot.body().feet));
         let cleared = working(level).next().is_none();
         self.mood += REVENGE;
         self.noises.push(Noise { sound: ROBOT_BREAKS, place });
-        if cleared {
+        if cleared && room.passage.is_none() {
             let [clear, size] = self.progress();
             self.say(if clear < size { "NO ROBOTS LEFT HERE" } else { "THE STATION IS YOURS" });
         }
@@ -527,10 +635,19 @@ impl Game {
         }
     }
 
-    /// Everything to be drawn in the level.
-    pub fn actors<'a>(&self, assets: &'a Assets, camera: &Camera, seconds: f32) -> Actors<'a> {
+    /// Everything to be drawn in the level, or in one behind a gate, with the
+    /// camera in its coordinates.
+    pub fn actors<'a>(
+        &self,
+        assets: &'a Assets,
+        passage: Option<&Passage>,
+        camera: &Camera,
+        seconds: f32,
+    ) -> Actors<'a> {
+        let (level, beyond) =
+            passage.map_or((&self.level, None), |passage| (&passage.level, Some(passage.gate)));
         let mut actors = Actors { textures: &assets.textures, ..Actors::default() };
-        let Some(level) = self.levels.get(&self.level) else { return actors };
+        let Some(level) = self.levels.get(level) else { return actors };
         for robot in &level.robots {
             let (prototype, frame) = robot.picture(camera.position);
             let Some(clip) = assets.clip(prototype) else { continue };
@@ -545,7 +662,7 @@ impl Game {
                 mirrored: clip.mirrored,
             });
         }
-        for effect in &self.effects {
+        for effect in self.effects.iter().filter(|effect| effect.beyond == beyond) {
             let Some(clip) = assets.clip(effect.prototype) else { continue };
             let frame = (effect.age * FRAMES_PER_SECOND) as usize;
             let Some(&frame) = clip.frames.get(frame) else { continue };
@@ -560,15 +677,15 @@ impl Game {
         for item in &level.items {
             actors.surfaces.extend(assets.item(item.kind, item.position, seconds));
         }
-        for shot in &self.shots {
+        for shot in self.shots.iter().filter(|shot| shot.beyond == beyond) {
             actors.surfaces.extend(assets.projectile(shot.weapon, shot.position, shot.direction));
         }
-        actors.lights = self.lights().collect();
+        actors.lights = self.lights(beyond).collect();
         actors
     }
 
-    fn lights(&self) -> impl Iterator<Item = Light> {
-        self.shots.iter().map(|shot| Light {
+    fn lights(&self, beyond: Beyond) -> impl Iterator<Item = Light> {
+        self.shots.iter().filter(move |shot| shot.beyond == beyond).map(|shot| Light {
             position: shot.position,
             strength: SHOT_LIGHT * (0.1 + 0.5 * shot.weapon as f32),
         })
@@ -668,6 +785,20 @@ impl Body {
     }
 }
 
+/// Where a shot goes through an open gate, and which.
+fn leaves<'a>(
+    room: Room<'a>,
+    passages: &'a [Passage],
+    from: Point,
+    to: Point,
+) -> Option<(f32, &'a Passage)> {
+    let passages = room.passage.map_or(passages, std::slice::from_ref);
+    passages.iter().find_map(|passage| {
+        let gate = if room.passage.is_some() { passage.back } else { passage.gate };
+        Some((room.scene.gate(gate)?.crossing(from, to)?, passage))
+    })
+}
+
 fn working(level: &Population) -> impl Iterator<Item = &Robot> {
     level.robots.iter().filter(|robot| !robot.is_broken())
 }
@@ -718,7 +849,7 @@ mod tests {
 
     fn play(game: &mut Game, scene: &Scene, orders: Orders, seconds: f32) {
         for _ in 0..(seconds * 30.0) as usize {
-            game.update(scene, &CAMERA, 0.0, orders, 1.0 / 30.0);
+            game.update(scene, &[], &CAMERA, 0.0, orders, 1.0 / 30.0);
         }
     }
 
@@ -746,6 +877,48 @@ mod tests {
     }
 
     #[test]
+    fn shots_go_through_open_gates_and_back() {
+        let wall = |toward: f32| {
+            let side = 200.0 * toward;
+            let corners = [[-side, 0.0], [side, 0.0], [side, 300.0], [-side, 300.0]];
+            Gate::new(0, corners.map(|[y, z]| [600.0, y, z]), None)
+        };
+        let (mut here, mut there) = (scene(false), scene(false));
+        (here.gates, there.gates) = (vec![wall(-1.0)], vec![wall(1.0)]);
+        let passage = Passage::new((&here, 0), (there, 0), 1, "next".to_owned()).unwrap();
+        // Behind the gate, with its back to the player.
+        let robot = Robot::new(1, [900.0, 0.0, 0.0], 0.0);
+        let mut game = game(Vec::new(), Vec::new());
+        game.levels
+            .insert("next".to_owned(), Population { robots: vec![robot], ..Population::default() });
+        let passages = [passage];
+        let mut lit = false;
+        for _ in 0..120 {
+            game.update(&here, &passages, &CAMERA, 0.0, FIRE, 1.0 / 30.0);
+            lit |= game.lights(Some(0)).next().is_some();
+        }
+        assert!(lit, "shots shine on the other side");
+        assert_eq!(game.robot_places_in("next").len(), 0);
+        assert!(sounds(&game).contains(&ROBOT_BREAKS));
+
+        // One that comes back is among those here again.
+        let far = [610.0, 0.0, 100.0];
+        game.shots = vec![Shot {
+            weapon: 0,
+            position: far,
+            direction: [-1.0, 0.0, 0.0],
+            age: 0.0,
+            by_player: true,
+            beyond: Some(0),
+        }];
+        game.update(&here, &passages, &CAMERA, 0.0, Orders::default(), 1.0 / 30.0);
+        assert!(game.shots[0].beyond.is_none() && game.shots[0].direction[0] < -0.9);
+        // Who goes through sees it behind the gate.
+        game.pass(&passages[0]);
+        assert_eq!((game.shots[0].beyond, game.level.as_str()), (Some(0), "next"));
+    }
+
+    #[test]
     fn shots_put_out_lamps() {
         let mut scene = scene(false);
         let sprite = Sprite {
@@ -758,7 +931,7 @@ mod tests {
         scene.lamps = vec![Lamp { sprite, broken: false }];
         let mut game = game(Vec::new(), Vec::new());
         play(&mut game, &scene, FIRE, 0.1);
-        assert!(game.lights().next().is_some(), "shots shine");
+        assert!(game.lights(None).next().is_some(), "shots shine");
         for _ in 0..60 {
             play(&mut game, &scene, FIRE, 0.1);
             scene.break_lamps(game.broken_lamps());
@@ -787,10 +960,11 @@ mod tests {
         let robot = Robot::new(0, [500.0, 0.0, 0.0], 0.0);
         let mut game = game(vec![robot], Vec::new());
         assert_eq!(game.tone(), Tone::Calm);
-        game.damage_robot(0, 0, [0.0; 3]);
+        let room = Room { level: "", scene: &scene, passage: None };
+        game.damage_robot(room, 0, 0, [0.0; 3]);
         assert_eq!(game.tone(), Tone::Fight);
         game.fight = 0.0;
-        game.population().robots.clear();
+        game.population("").robots.clear();
         assert_eq!(game.tone(), Tone::Cleared);
         game.damage_player(10_000);
         play(&mut game, &scene, Orders::default(), 0.1);

@@ -58,7 +58,8 @@ lists, each a u16 count followed by its records, packed:
 
   Walls have the number of their door at 60, or -1. Kind 1 is a single door, 2
   half of a double one, 5 their other sides, 50 to 59 a gate to another
-  level: a door that rises and has no number at 60. Floors of kind 10 to 29 are lifts: at 64 are f32 lowest and highest
+  level: a door that rises and has no number at 60. If such a wall is only 16
+  high, the door is two walls of kind 5 that stand 16 before it. Floors of kind 10 to 29 are lifts: at 64 are f32 lowest and highest
   position, current position and speed, times 70. Walls of kind 4 are a lift's
   sides, floors of kind 35 its bottom and the pit.
 

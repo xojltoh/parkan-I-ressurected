@@ -127,7 +127,9 @@ impl Library {
             let [a, b, c, d] = level.positions(polygon);
             scene.solids.extend([[a, b, c], [a, c, d]].map(|corners| Solid::new(corners, slide)));
             if let Some(number) = polygon.gate {
-                scene.gates.push(Gate::new(number, [a, b, c, d]));
+                let leaves = movers::leaves(level, polygon);
+                let leaf = leaves.first().map(|&i| level.positions(&level.walls[i]));
+                scene.gates.push(Gate::new(number, [a, b, c, d], leaf));
             }
             let surface = Surface { corners, texture, texel_density, slide, lamplight: Vec::new() };
             let triangles = lighting.polygons.get(i).map_or(&[][..], Vec::as_slice);

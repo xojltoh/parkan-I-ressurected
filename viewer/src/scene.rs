@@ -12,13 +12,10 @@ use parkan_formats::level::Level;
 const START: i16 = 0;
 /// Robots walk between these; they are always on the floor.
 pub const WAYPOINTS: std::ops::RangeInclusive<i16> = 1001..=1003;
-/// How far from a gate players arrive, and how near they come to leave.
+/// How far from a gate a level starts that has no other place for it.
 const ARRIVAL: f32 = 110.0;
-/// A door's front may be 16 before the gate, and players are 36 wide.
-const DEPARTURE: f32 = 60.0;
-/// The floor goes on for a bit behind a gate, where players may be before it
-/// is fully open.
-const AIRLOCK: f32 = 110.0;
+/// How near to a gate players need to know what is behind it.
+const APPROACH: f32 = 150.0;
 
 #[derive(Default)]
 pub struct Scene {
@@ -28,8 +25,17 @@ pub struct Scene {
     pub lamps: Vec<Lamp>,
     pub movers: Vec<Mover>,
     pub solids: Vec<Solid>,
+    pub threshold: Option<Threshold>,
     pub gates: Vec<Gate>,
     pub places: Places,
+}
+
+/// The way out for a player who stands before an open gate.
+pub struct Threshold {
+    /// The number of the gate.
+    pub gate: usize,
+    /// What is behind it, instead of what this level may have there.
+    pub solids: Vec<Solid>,
 }
 
 /// Places on the floor that the level marks for a purpose.
@@ -50,6 +56,9 @@ pub struct Gate {
     /// Direction into the level.
     pub normal: Point,
     half_width: f32,
+    height: f32,
+    /// Its door is two leaves before it, and does not rise.
+    pub double: bool,
 }
 
 /// A floating light. It goes out when it is shot.
@@ -105,6 +114,17 @@ struct Mip {
     pixels: Vec<Option<[u8; 3]>>,
 }
 
+impl Mip {
+    /// Of four pixels; transparent if most of them are.
+    fn average(&self, x: usize, y: usize) -> Option<[u8; 3]> {
+        let all = [(0, 0), (1, 0), (0, 1), (1, 1)]
+            .map(|(right, down)| self.pixels[(y + down) * self.width + x + right]);
+        let count = all.iter().flatten().count();
+        let sum = |i: usize| all.iter().flatten().map(|color| usize::from(color[i])).sum::<usize>();
+        (count >= 2).then(|| [0, 1, 2].map(|i| (sum(i) / count) as u8))
+    }
+}
+
 impl Texture {
     pub fn parse(data: &[u8], palette: &Palette, transparent: Option<u8>) -> Result<Self> {
         let levels = image::parse_texture(data)?
@@ -120,6 +140,18 @@ impl Texture {
             })
             .collect();
         Ok(Self { levels })
+    }
+
+    /// With smaller copies to be seen from afar.
+    pub fn new(width: usize, height: usize, pixels: Vec<Option<[u8; 3]>>) -> Self {
+        let mut levels = vec![Mip { width, height, pixels }];
+        while let Some(last) = levels.last().filter(|mip| mip.width.min(mip.height) > 1) {
+            let (width, height) = (last.width / 2, last.height / 2);
+            let pixels = (0..width * height).map(|i| last.average(i % width * 2, i / width * 2));
+            let pixels = pixels.collect();
+            levels.push(Mip { width, height, pixels });
+        }
+        Self { levels }
     }
 
     #[cfg(test)]
@@ -175,29 +207,24 @@ impl Scene {
 
     /// The view of a player who comes through a gate, straight ahead.
     pub fn arrival(&self, gate: usize) -> Option<Camera> {
-        let gate = self.gates.iter().find(|g| g.number == gate)?;
+        let gate = self.gate(gate)?;
         let eye = [
             gate.center[0] + gate.normal[0] * ARRIVAL,
             gate.center[1] + gate.normal[1] * ARRIVAL,
             gate.center[2] + EYE_HEIGHT,
         ];
         let position = self.stand(eye)?;
-        Some(Camera { position, yaw: gate.normal[1].atan2(gate.normal[0]), pitch: 0.0 })
+        Some(Camera { position, yaw: gate.yaw(), pitch: 0.0 })
     }
 
-    /// The open gate a player walks into.
-    pub fn departure(&self, position: Point, feet: f32) -> Option<usize> {
-        let at = |gate: &&Gate| {
-            let away = subtract(position, gate.center);
-            let ahead = away[0] * gate.normal[0] + away[1] * gate.normal[1];
-            let aside = away[0] * gate.normal[1] - away[1] * gate.normal[0];
-            (-AIRLOCK..DEPARTURE).contains(&ahead)
-                && aside.abs() < gate.half_width
-                && (feet - gate.center[2]).abs() < EYE_HEIGHT
-        };
-        let gate = self.gates.iter().find(at)?;
-        let closed = |mover: &Mover| mover.gate == Some(gate.number) && !mover.is_open();
-        (!self.movers.iter().any(closed)).then_some(gate.number)
+    pub fn gate(&self, number: usize) -> Option<&Gate> {
+        self.gates.iter().find(|gate| gate.number == number)
+    }
+
+    /// The door that closes a gate: its number, and how far it is open.
+    pub fn door(&self, gate: usize) -> Option<(usize, f32)> {
+        let door = self.movers.iter().position(|mover| mover.gate == Some(gate))?;
+        Some((door, self.movers[door].open))
     }
 
     /// Puts the eye above the floor below it.
@@ -207,7 +234,8 @@ impl Scene {
 }
 
 impl Gate {
-    pub fn new(number: usize, corners: [Point; 4]) -> Self {
+    /// With one leaf of its door, if that is not the wall itself.
+    pub fn new(number: usize, corners: [Point; 4], leaf: Option<[Point; 4]>) -> Self {
         let bound = |axis: usize, pick: fn(f32, f32) -> f32| {
             corners.iter().map(|c| c[axis]).reduce(pick).unwrap_or(0.0)
         };
@@ -217,7 +245,70 @@ impl Gate {
             center: [f32::midpoint(x[0], x[1]), f32::midpoint(y[0], y[1]), bound(2, f32::min)],
             normal: movers::normal(corners),
             half_width: (x[1] - x[0]).hypot(y[1] - y[0]) / 2.0,
+            height: leaf.unwrap_or(corners).iter().map(|c| c[2]).fold(f32::MIN, f32::max)
+                - bound(2, f32::min),
+            double: leaf.is_some(),
         }
+    }
+
+    pub fn yaw(&self) -> f32 {
+        self.normal[1].atan2(self.normal[0])
+    }
+
+    fn at(&self, aside: f32, ahead: f32, up: f32) -> Point {
+        let ([x, y, z], [nx, ny, _]) = (self.center, self.normal);
+        [x + nx * ahead - ny * aside, y + ny * ahead + nx * aside, z + up]
+    }
+
+    /// How far a place is before the gate.
+    pub fn ahead(&self, place: Point) -> f32 {
+        dot(subtract(place, self.center), self.normal)
+    }
+
+    /// How far someone right before the gate is from it.
+    pub fn approach(&self, place: Point) -> Option<f32> {
+        let [x, y, _] = subtract(place, self.center);
+        let aside = y * self.normal[0] - x * self.normal[1];
+        let ahead = self.ahead(place);
+        (aside.abs() < self.half_width && (0.0..APPROACH).contains(&ahead)).then_some(ahead)
+    }
+
+    /// A place right before it.
+    pub fn middle(&self) -> Point {
+        self.at(0.0, 1.0, self.height / 2.0)
+    }
+
+    /// The part of the gate that is free if its door is as far open. Leaves
+    /// stand before it and hide the rest themselves.
+    pub fn opening(&self, open: f32) -> [Point; 4] {
+        let free = if self.double { 1.0 } else { open };
+        let (side, top) = (self.half_width, self.height * free);
+        [(-side, 0.0), (side, 0.0), (side, top), (-side, top)].map(|(x, z)| self.at(x, 0.0, z))
+    }
+
+    /// The corners of a box in front of the gate.
+    pub fn space(&self, ahead: f32, aside: f32) -> [Point; 4] {
+        let side = self.half_width + aside;
+        [
+            self.at(-side, 0.0, -aside),
+            self.at(side, 0.0, self.height + aside),
+            self.at(-side, ahead, -aside),
+            self.at(side, ahead, self.height + aside),
+        ]
+    }
+
+    /// How much of the way from one place to another is before the gate, if
+    /// it leads out through it.
+    pub fn crossing(&self, from: Point, to: Point) -> Option<f32> {
+        let (start, end) = (self.ahead(from), self.ahead(to));
+        if start < 0.0 || end >= 0.0 {
+            return None;
+        }
+        let part = start / (start - end);
+        let place: Point = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * part);
+        let [x, y, z] = subtract(place, self.center);
+        let aside = y * self.normal[0] - x * self.normal[1];
+        (aside.abs() < self.half_width && (0.0..self.height).contains(&z)).then_some(part)
     }
 }
 
@@ -317,21 +408,26 @@ mod tests {
     }
 
     #[test]
-    fn gates_lead_out_and_in() {
+    fn gates_are_crossed_outward() {
         let mut scene = Scene::default();
         let floor = [[0.0, -200.0, 0.0], [900.0, -200.0, 0.0], [0.0, 900.0, 0.0]];
         scene.solids.push(Solid::new(floor, None));
         // At the first axis' origin, facing along it.
         let gate =
             [[0.0, -100.0, 0.0], [0.0, 100.0, 0.0], [0.0, 100.0, 250.0], [0.0, -100.0, 250.0]];
-        scene.gates.push(Gate::new(7, gate));
+        scene.gates.push(Gate::new(7, gate, None));
         let camera = scene.arrival(7).unwrap();
         assert_eq!(camera.position, [ARRIVAL, 0.0, EYE_HEIGHT]);
         assert!(camera.yaw.abs() < 1e-6);
         assert!(scene.arrival(1).is_none());
-        assert_eq!(scene.departure(camera.position, 0.0), None);
-        assert_eq!(scene.departure([40.0, 50.0, 160.0], 0.0), Some(7));
-        assert_eq!(scene.departure([40.0, 150.0, 160.0], 0.0), None);
-        assert_eq!(scene.departure([40.0, 50.0, 660.0], 500.0), None);
+        let gate = scene.gate(7).unwrap();
+        let crossing = |x: f32, y: f32, z: f32| gate.crossing([30.0, y, z], [x, y, z]);
+        assert_eq!(crossing(-10.0, 50.0, 160.0), Some(0.75));
+        assert_eq!(crossing(10.0, 50.0, 160.0), None);
+        assert_eq!(crossing(-10.0, 150.0, 160.0), None);
+        assert_eq!(crossing(-10.0, 50.0, 300.0), None);
+        assert_eq!(gate.crossing([-10.0, 0.0, 9.0], [30.0, 0.0, 9.0]), None, "inward");
+        let [low, _, high, _] = gate.opening(0.5);
+        assert_eq!((low[2], high[2], low[1].abs()), (0.0, 125.0, 100.0));
     }
 }

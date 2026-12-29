@@ -4,13 +4,13 @@
 use crate::assets::Assets;
 use crate::game::{Game, Noise, Orders};
 use crate::library::Library;
-use crate::render::{Camera, Frame};
+use crate::passage::Passage;
+use crate::render::{Camera, Frame, Part, Point};
 use crate::save::Save;
-use crate::scene::Scene;
+use crate::scene::{Scene, Threshold};
 use crate::walk::{EYE_HEIGHT, Walker};
 use anyhow::{Context, Result, ensure};
 use parkan_formats::world::{Link, World};
-use std::f32::consts::PI;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,6 +24,8 @@ pub struct Session {
     pub game: Game,
     pub scene: Scene,
     pub camera: Camera,
+    /// The levels behind the gates that are open.
+    passages: Vec<Passage>,
     /// Nothing when flying.
     walker: Option<Walker>,
     names: Vec<String>,
@@ -56,29 +58,6 @@ struct Station {
     zone: usize,
 }
 
-/// How a player comes into a level.
-#[derive(Clone, Copy)]
-struct Entrance {
-    gate: usize,
-    /// How far the player looks away from straight ahead. Who walks backwards
-    /// through a gate has to come out backwards, or would go in again at once.
-    turn: f32,
-    pitch: f32,
-}
-
-impl Entrance {
-    /// Nothing if the level has no such gate.
-    fn open(self, scene: &mut Scene) -> Option<Camera> {
-        let view = scene.arrival(self.gate)?;
-        for mover in &mut scene.movers {
-            if mover.gate == Some(self.gate) {
-                mover.open = 1.0;
-            }
-        }
-        Some(Camera { yaw: view.yaw + self.turn, pitch: self.pitch, ..view })
-    }
-}
-
 /// Where a gate of the current level leads.
 fn link(station: Option<&Station>, gate: usize) -> Option<Link> {
     let station = station?;
@@ -95,6 +74,11 @@ fn find(library: &Library, names: &[String], name: &str) -> Result<(usize, Optio
     let station = library.world_of(name)?;
     let station = station.map(|(name, world, zone)| Station { name, world, zone });
     Ok((position(names, name)?, station))
+}
+
+/// The name of a level for the game: a station may have the same one twice.
+fn key(zone: usize, level: &str) -> String {
+    format!("{zone} {level}")
 }
 
 fn new_game(station: Option<&Station>) -> Game {
@@ -121,6 +105,7 @@ impl Session {
             game: new_game(station.as_ref()),
             scene,
             camera,
+            passages: Vec::new(),
             walker: Some(Walker::new(&camera)),
             names,
             level,
@@ -148,8 +133,10 @@ impl Session {
         let level = position(&self.names, &world.zones[zone].level)?;
         self.station = Some(Station { name: station.to_owned(), world, zone });
         self.game = new_game(self.station.as_ref());
-        self.open_level(level, Some(Entrance { gate, turn: PI, pitch: 0.0 }))?;
-        self.scene.movers.iter_mut().for_each(|mover| mover.open = 0.0);
+        self.open_level(level)?;
+        self.camera = self.scene.arrival(gate).context("no gate")?;
+        self.camera.yaw += std::f32::consts::PI;
+        self.walker = Some(Walker::new(&self.camera));
         Ok(())
     }
 
@@ -184,13 +171,13 @@ impl Session {
         let (level, station) = find(&self.library, &self.names, name)?;
         self.station = station;
         self.game = new_game(self.station.as_ref());
-        self.open_level(level, None)
+        self.open_level(level)
     }
 
-    fn open_level(&mut self, level: usize, entrance: Option<Entrance>) -> Result<()> {
-        let (mut scene, start) = self.library.load(&self.names[level])?;
-        self.camera = entrance.and_then(|entrance| entrance.open(&mut scene)).unwrap_or(start);
-        (self.level, self.scene) = (level, scene);
+    fn open_level(&mut self, level: usize) -> Result<()> {
+        (self.scene, self.camera) = self.library.load(&self.names[level])?;
+        self.level = level;
+        self.passages.clear();
         self.walker = self.walker.as_ref().map(|_| Walker::new(&self.camera));
         self.arrived = true;
         self.populate()
@@ -198,9 +185,8 @@ impl Session {
 
     /// Fills the level that was just opened with robots and items.
     fn populate(&mut self) -> Result<()> {
-        // A station may have the same level twice.
         let zone = self.station.as_ref().map_or(0, |station| station.zone);
-        let level = format!("{zone} {}", self.level_name());
+        let level = key(zone, self.level_name());
         let eye = self.camera.position;
         self.game.enter(&level, &self.scene, eye, &mut self.assets, &self.library.palette)?;
         self.scene.break_lamps(self.game.broken_lamps());
@@ -224,7 +210,7 @@ impl Session {
             None => None,
         };
         (self.station, self.game) = (station, save.game);
-        self.open_level(level, None)?;
+        self.open_level(level)?;
         (self.camera, self.walker) = (save.camera, save.walker);
         for (mover, open) in self.scene.movers.iter_mut().zip(save.movers) {
             mover.open = open.clamp(0.0, 1.0);
@@ -259,12 +245,19 @@ impl Session {
         self.time += seconds;
         if !self.game.is_over() {
             self.work_movers(seconds);
+            self.find_passages()?;
+            let old = self.camera.position;
             self.travel(controls, seconds);
+            self.pass_gate(old)?;
         }
         let orders = Orders { fire: controls.fire };
-        self.game.update(&self.scene, &self.camera, self.feet(), orders, seconds);
+        let feet = self.feet();
+        self.game.update(&self.scene, &self.passages, &self.camera, feet, orders, seconds);
         self.scene.break_lamps(self.game.broken_lamps());
-        self.pass_gate()
+        for passage in &mut self.passages {
+            passage.scene.break_lamps(self.game.broken_lamps_in(&passage.level));
+        }
+        Ok(())
     }
 
     fn feet(&self) -> f32 {
@@ -285,6 +278,76 @@ impl Session {
                 self.game.noises.push(Noise { sound, place: Some(mover.center) });
             }
         }
+        for passage in &mut self.passages {
+            let feet = passage.inward(feet);
+            let robots = self.game.robot_places_in(&passage.level);
+            let open = self.scene.door(passage.gate).map_or(1.0, |(_, open)| open);
+            let mut noises = Vec::new();
+            for mover in &mut passage.scene.movers {
+                // The gate has one door, though both levels have it. The others
+                // lead to where nobody can look from here.
+                if let Some(gate) = mover.gate {
+                    mover.open = if gate == passage.back { open } else { 0.0 };
+                } else if let Some(sound) = mover.update(feet, &robots, seconds) {
+                    noises.push((sound, mover.center));
+                }
+            }
+            let noises = noises.into_iter();
+            let noises =
+                noises.map(|(sound, at)| Noise { sound, place: Some(passage.outward(at)) });
+            self.game.noises.extend(noises);
+        }
+    }
+
+    /// Loads the levels behind gates that begin to open, and forgets those
+    /// behind closed ones.
+    fn find_passages(&mut self) -> Result<()> {
+        let scene = &self.scene;
+        let is_open = |gate: usize| scene.door(gate).is_none_or(|(_, open)| open > 0.0);
+        self.passages.retain(|passage| is_open(passage.gate));
+        let gates: Vec<_> = scene.gates.iter().map(|gate| gate.number).collect();
+        for gate in gates {
+            let known = self.passages.iter().any(|passage| passage.gate == gate);
+            if known || self.scene.door(gate).is_none_or(|(_, open)| open <= 0.0) {
+                continue;
+            }
+            let Some(link) = link(self.station.as_ref(), gate) else { continue };
+            let passage = self.open_passage(gate, link)?;
+            self.passages.push(passage);
+        }
+        self.choose_threshold();
+        Ok(())
+    }
+
+    /// Lets the player walk through the gate right ahead. Others may be in the
+    /// same corner, and what is behind them would be in the way.
+    fn choose_threshold(&mut self) {
+        let eye = self.camera.position;
+        let near = self
+            .passages
+            .iter()
+            .filter_map(|passage| Some((self.scene.gate(passage.gate)?.approach(eye)?, passage)));
+        let nearest = near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, passage)| passage);
+        let old = self.scene.threshold.as_ref().map(|threshold| threshold.gate);
+        if old != nearest.map(|passage| passage.gate) {
+            self.scene.threshold = nearest
+                .map(|passage| Threshold { gate: passage.gate, solids: passage.threshold() });
+        }
+    }
+
+    fn open_passage(&mut self, gate: usize, link: Link) -> Result<Passage> {
+        let station = self.station.as_ref().context("a gate outside of a station")?;
+        let next = station.world.zones.get(link.zone).context("a gate leads nowhere")?;
+        let name = &self.names[position(&self.names, &next.level)?];
+        let (scene, _) = self.library.load(name)?;
+        let level = key(link.zone, name);
+        let there = (scene, link.gate);
+        let mut passage = Passage::new((&self.scene, gate), there, link.zone, level)?;
+        let eye = passage.inward(self.camera.position);
+        let (assets, palette) = (&mut self.assets, &self.library.palette);
+        self.game.prepare(&passage.level, &passage.scene, eye, assets, palette)?;
+        passage.scene.break_lamps(self.game.broken_lamps_in(&passage.level));
+        Ok(passage)
     }
 
     fn travel(&mut self, controls: Controls, seconds: f32) {
@@ -309,29 +372,59 @@ impl Session {
         self.camera.position[2] += up * step;
     }
 
-    /// Goes to the next level if the player walks into a gate.
-    fn pass_gate(&mut self) -> Result<()> {
-        let Some(walker) = &self.walker else { return Ok(()) };
-        let Some(gate) = self.scene.departure(self.camera.position, walker.feet) else {
-            return Ok(());
-        };
-        let Some(link) = link(self.station.as_ref(), gate) else { return Ok(()) };
-        let Some(station) = &mut self.station else { return Ok(()) };
-        let next = station.world.zones.get(link.zone).context("a gate leads nowhere")?;
-        let inward = self.scene.arrival(gate).map_or(self.camera.yaw, |view| view.yaw);
-        let entrance = Entrance {
-            gate: link.gate,
-            turn: self.camera.yaw - inward - PI,
-            pitch: self.camera.pitch,
-        };
-        station.zone = link.zone;
-        let level = position(&self.names, &next.level)?;
-        self.open_level(level, Some(entrance))
+    /// Goes to the next level if the player went through a gate. Nothing jumps,
+    /// as that level is there already; the one left stays behind the gate.
+    fn pass_gate(&mut self, old: Point) -> Result<()> {
+        let eye = self.camera.position;
+        let crossed = self.passages.iter().position(|passage| {
+            let gate = self.scene.gate(passage.gate);
+            gate.is_some_and(|gate| gate.crossing(old, eye).is_some())
+        });
+        let Some(crossed) = crossed else { return Ok(()) };
+        let passage = self.passages.swap_remove(crossed);
+        let station = self.station.as_mut().context("a gate outside of a station")?;
+        let next = &station.world.zones[passage.zone].level;
+        let left = key(station.zone, &self.names[self.level]);
+        self.level = position(&self.names, next)?;
+        let zone = std::mem::replace(&mut station.zone, passage.zone);
+        let camera = passage.camera(&self.camera);
+        if let Some(walker) = &mut self.walker {
+            walker.feet += camera.position[2] - eye[2];
+        }
+        self.camera = camera;
+        self.game.pass(&passage);
+        let mut old = std::mem::take(&mut self.scene);
+        old.threshold = None;
+        let (scene, back) = passage.reverse(old, zone, left);
+        self.scene = scene;
+        self.passages = vec![back];
+        self.arrived = true;
+        Ok(())
     }
 
     /// Nothing is drawn darker than `min_light`.
     pub fn draw(&self, frame: &mut Frame, min_light: f32) {
-        let actors = self.game.actors(&self.assets, &self.camera, self.time);
-        frame.draw(&self.scene, &actors, &self.camera, min_light, self.time);
+        let part = |scene, passage: Option<&Passage>, camera: Camera, opening| {
+            let actors = self.game.actors(&self.assets, passage, &camera, self.time);
+            Part { scene, actors, camera, opening }
+        };
+        let mut parts = vec![part(&self.scene, None, self.camera, None)];
+        // The nearest gate last, as it may be before another one.
+        let away = |passage: &&Passage| {
+            let gate = self.scene.gate(passage.gate);
+            gate.map_or(f32::INFINITY, |gate| gate.ahead(self.camera.position).abs())
+        };
+        let mut passages: Vec<_> = self.passages.iter().collect();
+        passages.sort_by(|a, b| away(b).total_cmp(&away(a)));
+        for passage in passages {
+            let Some(gate) = passage.far_gate() else { continue };
+            let (door, open) = passage.scene.door(passage.back).unzip();
+            let camera = passage.camera(&self.camera);
+            // Leaves are on both sides, but there is only one door that rises.
+            let door = door.filter(|_| !gate.double);
+            let opening = Some((gate.opening(open.unwrap_or(1.0)), door));
+            parts.push(part(&passage.scene, Some(passage), camera, opening));
+        }
+        frame.draw(&parts, min_light, self.time);
     }
 }

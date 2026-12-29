@@ -10,6 +10,7 @@ publish.workspace = true
 anyhow.workspace = true
 flate2.workspace = true
 png.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true

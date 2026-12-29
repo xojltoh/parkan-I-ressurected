@@ -9,6 +9,12 @@ use std::thread;
 /// More hardly help, and other programs want to run as well.
 const MAX_THREADS: usize = 6;
 const NEAR: f32 = 4.0;
+/// Someone who goes through a gate has it at most this near to the eye, so
+/// that it is still before the camera.
+const CLOSEST: f32 = 1.0;
+const TOUCHING: f32 = 0.05;
+/// Levels overlap by this much, so that no gap shows between them.
+const SEAM: f32 = 1.0;
 const FRAMES_PER_SECOND: f32 = 8.0;
 
 pub type Point = [f32; 3];
@@ -42,6 +48,23 @@ pub struct Frame {
     depth: Vec<f32>,
 }
 
+/// How a ship's window shows space.
+pub struct Window {
+    /// Right, down, and ahead.
+    pub axes: [Point; 3],
+    /// Where straight ahead is, from the top, of the height.
+    pub middle: f32,
+}
+
+/// What is seen from a ship, relative to it.
+#[derive(Default)]
+pub struct Space {
+    /// Directions and colors of what is too far away to be more than a dot.
+    pub dots: Vec<(Point, u32)>,
+    pub solid: Vec<Surface>,
+    pub glowing: Vec<Surface>,
+}
+
 /// What moves around in a level and is not part of it.
 #[derive(Default)]
 pub struct Actors<'a> {
@@ -58,6 +81,20 @@ pub struct Light {
     /// The square of the distance at which it gives full light.
     pub strength: f32,
 }
+
+/// A level to be drawn, and what is in it.
+pub struct Part<'a> {
+    pub scene: &'a Scene,
+    pub actors: Actors<'a>,
+    /// Where the player's eye is, in the coordinates of this level.
+    pub camera: Camera,
+    /// The opening this level is seen through, unless the player is there, and
+    /// its door, which is not drawn as the other side has the same.
+    pub opening: Option<([Point; 4], Option<usize>)>,
+}
+
+/// Everything on one side of a plane: its normal, and the distance along it.
+type Side = (Point, f32);
 
 /// A corner in camera space: to the right, down, and ahead.
 #[derive(Clone, Copy)]
@@ -83,44 +120,65 @@ impl Frame {
         Self { width, height, pixels: vec![0; size], depth: vec![0.0; size] }
     }
 
-    /// Nothing is drawn darker than `min_light`, from 0 to 1. Animations show
-    /// the state after `seconds`.
-    pub fn draw(
-        &mut self,
-        scene: &Scene,
-        actors: &Actors,
-        camera: &Camera,
-        min_light: f32,
-        seconds: f32,
-    ) {
+    /// Draws the level the player is in, which is the first, and what is seen
+    /// of others through its gates. Nothing is drawn darker than `min_light`,
+    /// from 0 to 1. Animations show the state after `seconds`.
+    pub fn draw(&mut self, parts: &[Part], min_light: f32, seconds: f32) {
         self.pixels.fill(0);
         self.depth.fill(0.0);
-        let mut view = View::new(camera, self.width, self.height);
-        for surface in &scene.surfaces {
-            let offset = scene.offset(surface.slide);
-            let corners = surface.corners.iter().map(|corner| {
-                let position = std::array::from_fn(|i| corner.position[i] + offset[i]);
-                let near = actors.lights.iter().map(|light| light.at(position)).sum::<f32>();
-                let light = soften(corner.light + near).max(min_light);
-                Vertex { position, light, ..*corner }
-            });
-            let texture = &scene.textures[surface.texture];
-            view.polygon(corners, texture, surface.texel_density, false);
+        let mut views: Vec<_> =
+            parts.iter().map(|part| View::new(&part.camera, self.width, self.height)).collect();
+        let mut triangles = Vec::new();
+        for (view, part) in views.iter_mut().zip(parts) {
+            if let Some((corners, _)) = part.opening
+                && !view.look_through(corners)
+            {
+                continue;
+            }
+            view.level(part, min_light);
+            view.sprites(part, false, seconds);
+            triangles.append(&mut view.triangles);
         }
-        for surface in &actors.surfaces {
-            let texture = &actors.textures[surface.texture];
-            let corners = surface.corners.iter().copied();
-            view.polygon(corners, texture, surface.texel_density, false);
+        // Last, as they do not hide what is behind them.
+        let holes: Vec<_> = views.iter().skip(1).map(|view| view.sides.clone()).collect();
+        for (i, (view, part)) in views.iter_mut().zip(parts).enumerate() {
+            if part.opening.is_some() && view.sides.is_empty() {
+                continue;
+            }
+            view.hidden = if i == 0 { holes.clone() } else { Vec::new() };
+            view.sprites(part, true, seconds);
+            triangles.append(&mut view.triangles);
         }
-        let lamps = scene.lamps.iter().filter(|lamp| !lamp.broken).map(|lamp| &lamp.sprite);
-        let sprites =
-            scene.sprites.iter().chain(lamps).map(|sprite| (sprite, scene.textures.as_slice()));
-        let sprites = sprites.chain(actors.sprites.iter().map(|sprite| (sprite, actors.textures)));
-        // Glowing ones last, as they do not hide what is behind them.
-        let (glowing, solid): (Vec<_>, Vec<_>) = sprites.partition(|(sprite, _)| sprite.glow);
-        for (sprite, textures) in solid.into_iter().chain(glowing) {
-            let frame = (seconds * FRAMES_PER_SECOND) as usize % sprite.frames.len();
-            view.sprite(sprite, &textures[sprite.frames[frame]]);
+        self.paint(&triangles);
+    }
+
+    pub fn draw_space(&mut self, space: &Space, textures: &[Texture], window: &Window) {
+        self.pixels.fill(0);
+        self.depth.fill(0.0);
+        let mut view = View::through(window, self.width, self.height);
+        for &(direction, color) in &space.dots {
+            let position = view.axes.map(|axis| dot(axis, direction));
+            if position[2] > 0.01 {
+                let at = view.project(&Seen { position, uv: [0.0; 2], light: 1.0 });
+                // Outside if negative.
+                if at.x < 0.0 || at.y < 0.0 {
+                    continue;
+                }
+                let size = self.height.div_ceil(480);
+                for i in 0..size * size {
+                    let (x, y) = (at.x as usize + i % size, at.y as usize + i / size);
+                    if x < self.width && y < self.height {
+                        self.pixels[y * self.width + x] = color;
+                    }
+                }
+            }
+        }
+        for (surfaces, glow) in [(&space.solid, false), (&space.glowing, true)] {
+            for surface in surfaces {
+                let texture = &textures[surface.texture];
+                let corners = surface.corners.iter().copied();
+                view.polygon(corners, texture, surface.texel_density, glow);
+            }
         }
         self.paint(&view.triangles);
     }
@@ -153,16 +211,24 @@ struct View<'a> {
     /// Right, down, and ahead.
     axes: [Point; 3],
     width: f32,
+    /// The row that shows what is straight ahead.
+    middle: f32,
     height: f32,
     focal: f32,
     triangles: Vec<Triangle<'a>>,
     /// The corners of the current polygon, to use the memory again.
     seen: Vec<Seen>,
+    /// What is seen through a hole is inside of all these.
+    sides: Vec<Side>,
+    /// The same of holes that hide what is behind them, without the levels
+    /// that are seen through them.
+    hidden: Vec<Vec<Side>>,
 }
 
 struct Triangle<'a> {
     corners: [Projected; 3],
-    texture: &'a Texture,
+    /// Without one it is a hole in what is behind it.
+    texture: Option<&'a Texture>,
     /// Texels per pixel at a distance of 1.
     density: f32,
     glow: bool,
@@ -176,11 +242,108 @@ impl<'a> View<'a> {
             axes: [right, cross(forward, right), forward],
             width: width as f32,
             height: height as f32,
+            middle: height as f32 * 0.5,
             // A vertical field of view of 74 degrees, like 90 across at 4:3.
             focal: height as f32 * 0.5 / 0.75,
             triangles: Vec::new(),
             seen: Vec::new(),
+            sides: Vec::new(),
+            hidden: Vec::new(),
         }
+    }
+
+    fn through(window: &Window, width: usize, height: usize) -> Self {
+        Self {
+            position: [0.0; 3],
+            axes: window.axes,
+            width: width as f32,
+            height: height as f32,
+            middle: height as f32 * window.middle,
+            focal: height as f32 * 0.5 / 0.75,
+            triangles: Vec::new(),
+            seen: Vec::new(),
+            sides: Vec::new(),
+            hidden: Vec::new(),
+        }
+    }
+
+    fn level(&mut self, part: &Part<'a>, min_light: f32) {
+        let Part { scene, actors, .. } = part;
+        let door = part.opening.and_then(|(_, door)| door);
+        for surface in &scene.surfaces {
+            if door.is_some() && surface.slide.map(|slide| slide.mover) == door {
+                continue;
+            }
+            let offset = scene.offset(surface.slide);
+            let corners = surface.corners.iter().map(|corner| {
+                let position = std::array::from_fn(|i| corner.position[i] + offset[i]);
+                let near = actors.lights.iter().map(|light| light.at(position)).sum::<f32>();
+                let light = soften(corner.light + near).max(min_light);
+                Vertex { position, light, ..*corner }
+            });
+            let texture = &scene.textures[surface.texture];
+            self.polygon(corners, texture, surface.texel_density, false);
+        }
+        for surface in &actors.surfaces {
+            let texture = &actors.textures[surface.texture];
+            self.polygon(surface.corners.iter().copied(), texture, surface.texel_density, false);
+        }
+    }
+
+    /// Those that glow, or the others.
+    fn sprites(&mut self, part: &Part<'a>, glow: bool, seconds: f32) {
+        let scene: &'a Scene = part.scene;
+        let lamps = scene.lamps.iter().filter(|lamp| !lamp.broken).map(|lamp| &lamp.sprite);
+        let sprites = scene.sprites.iter().chain(lamps).map(|sprite| (sprite, &scene.textures[..]));
+        let actors = part.actors.sprites.iter().map(|sprite| (sprite, part.actors.textures));
+        for (sprite, textures) in sprites.chain(actors).filter(|(sprite, _)| sprite.glow == glow) {
+            let place = self.see(sprite.center);
+            let inside = |sides: &Vec<Side>| {
+                !sides.is_empty()
+                    && sides.iter().all(|(normal, least)| dot(place, *normal) > *least)
+            };
+            if self.hidden.iter().any(inside) {
+                continue;
+            }
+            let frame = (seconds * FRAMES_PER_SECOND) as usize % sprite.frames.len();
+            self.sprite(sprite, &textures[sprite.frames[frame]]);
+        }
+    }
+
+    /// Makes a hole and shows only what is behind it from now on. Returns
+    /// whether it is in sight. The corners go from left to right, then up,
+    /// when seen from the side that is shown.
+    fn look_through(&mut self, corners: [Point; 4]) -> bool {
+        let [a, b, _, d] = corners.map(|corner| self.see(corner));
+        let normal = cross(subtract(b, a), subtract(d, a));
+        let size = dot(normal, normal).sqrt().max(f32::MIN_POSITIVE);
+        let plane = normal.map(|value| value / size);
+        let back = (CLOSEST - dot(plane, a)).max(0.0);
+        let corners = corners.map(|corner| {
+            let seen = self.see(corner);
+            std::array::from_fn(|i| seen[i] + plane[i] * back)
+        });
+        let seen = corners.map(|position| Seen { position, uv: [0.0; 2], light: 0.0 });
+        if self.is_outside(&seen, TOUCHING) {
+            return false;
+        }
+        let polygon = clip(&seen, ([0.0, 0.0, 1.0], TOUCHING));
+        self.project_all(&polygon, None, 0.0, false);
+        let [a, b, c, d] = corners;
+        self.sides = vec![(plane, dot(plane, a) - SEAM)];
+        let middle: Point = std::array::from_fn(|i| f32::midpoint(a[i], c[i]));
+        for (from, to) in [(a, b), (b, c), (c, d), (d, a)] {
+            let edge = cross(from, to);
+            let inward = dot(edge, middle).signum();
+            self.sides.push((edge.map(|value| value * inward), 0.0));
+        }
+        true
+    }
+
+    /// A place in camera space.
+    fn see(&self, place: Point) -> Point {
+        let offset = subtract(place, self.position);
+        self.axes.map(|axis| dot(axis, offset))
     }
 
     fn sprite(&mut self, sprite: &Sprite, texture: &'a Texture) {
@@ -205,20 +368,33 @@ impl<'a> View<'a> {
         texel_density: f32,
         glow: bool,
     ) {
-        let points = corners.map(|corner| {
-            let offset = subtract(corner.position, self.position);
-            Seen {
-                position: self.axes.map(|axis| dot(axis, offset)),
-                uv: corner.uv,
-                light: corner.light,
-            }
-        });
-        self.seen.clear();
-        self.seen.extend(points);
-        if self.is_outside(&self.seen) {
+        let mut seen = std::mem::take(&mut self.seen);
+        seen.clear();
+        seen.extend(corners.map(|corner| Seen {
+            position: self.see(corner.position),
+            uv: corner.uv,
+            light: corner.light,
+        }));
+        self.seen = seen;
+        if self.is_outside(&self.seen, NEAR) {
             return;
         }
-        let polygon = clip(&self.seen);
+        let mut polygon = clip(&self.seen, ([0.0, 0.0, 1.0], NEAR));
+        for &side in &self.sides {
+            if polygon.iter().any(|corner| dot(corner.position, side.0) < side.1) {
+                polygon = clip(&polygon, side);
+            }
+        }
+        self.project_all(&polygon, Some(texture), texel_density, glow);
+    }
+
+    fn project_all(
+        &mut self,
+        polygon: &[Seen],
+        texture: Option<&'a Texture>,
+        texel_density: f32,
+        glow: bool,
+    ) {
         let projected: Vec<_> = polygon.iter().map(|point| self.project(point)).collect();
         let Some((first, rest)) = projected.split_first() else { return };
         let density = texel_density / self.focal;
@@ -232,12 +408,13 @@ impl<'a> View<'a> {
 
     /// Whether all corners are behind the camera or beyond the same edge of
     /// the screen.
-    fn is_outside(&self, corners: &[Seen]) -> bool {
-        let [across, along] = [self.width, self.height].map(|size| size * 0.5 / self.focal);
+    fn is_outside(&self, corners: &[Seen], near: f32) -> bool {
+        let across = self.width * 0.5 / self.focal;
+        let along = self.middle.max(self.height - self.middle) / self.focal;
         let beyond = |test: fn([f32; 3], [f32; 2]) -> bool| {
             corners.iter().all(|corner| test(corner.position, [across, along]))
         };
-        beyond(|[_, _, ahead], _| ahead < NEAR)
+        corners.iter().all(|corner| corner.position[2] < near)
             || beyond(|[right, _, ahead], [across, _]| right > ahead * across)
             || beyond(|[right, _, ahead], [across, _]| -right > ahead * across)
             || beyond(|[_, down, ahead], [_, along]| down > ahead * along)
@@ -249,7 +426,7 @@ impl<'a> View<'a> {
         let inverse = 1.0 / ahead;
         Projected {
             x: self.width * 0.5 + right * inverse * self.focal,
-            y: self.height * 0.5 + down * inverse * self.focal,
+            y: self.middle + down * inverse * self.focal,
             values: [1.0, point.uv[0], point.uv[1], point.light].map(|v| v * inverse),
         }
     }
@@ -298,9 +475,13 @@ impl Band<'_> {
                 if inverse <= self.depth[at] {
                     continue;
                 }
+                let Some(texture) = triangle.texture else {
+                    (self.depth[at], self.pixels[at]) = (0.0, 0);
+                    continue;
+                };
                 let distance = 1.0 / inverse;
                 let (u, v) = (value(1) * distance, value(2) * distance);
-                let texel = triangle.texture.sample(u, v, triangle.density * distance);
+                let texel = texture.sample(u, v, triangle.density * distance);
                 let Some(color) = texel else { continue };
                 let color = shade(color, value(3) * distance);
                 if triangle.glow {
@@ -359,12 +540,12 @@ fn add(a: u32, b: u32) -> u32 {
     u32::from_be_bytes(std::array::from_fn(|i| a[i].saturating_add(b[i])))
 }
 
-/// Cuts off what is behind the camera or too close to it.
-fn clip(points: &[Seen]) -> Vec<Seen> {
+/// Cuts off what is on the wrong side of a plane.
+fn clip(points: &[Seen], (normal, distance): Side) -> Vec<Seen> {
     let mut out = Vec::with_capacity(points.len() + 1);
     for (i, a) in points.iter().enumerate() {
         let b = &points[(i + 1) % points.len()];
-        let (da, db) = (a.position[2] - NEAR, b.position[2] - NEAR);
+        let [da, db] = [a, b].map(|point| dot(point.position, normal) - distance);
         if da >= 0.0 {
             out.push(*a);
         }
@@ -421,7 +602,9 @@ mod tests {
         let textures = vec![Texture::solid([200, 0, 0]), Texture::solid([0, 200, 0])];
         let mut frame = Frame::new(9, 9);
         let scene = Scene { surfaces, textures, ..Scene::default() };
-        frame.draw(&scene, &Actors::default(), camera, min_light, 0.0);
+        let part =
+            Part { scene: &scene, actors: Actors::default(), camera: *camera, opening: None };
+        frame.draw(&[part], min_light, 0.0);
         frame.pixels[4 * 9 + 4]
     }
 
@@ -445,6 +628,32 @@ mod tests {
         assert!((7..=10).contains(&row.start) && (21..=24).contains(&row.end), "{row:?}");
         assert_eq!(covered(&(12..15), weights(12.0), slopes), 12..15);
         assert!(covered(&(0..100), [-1.0; 3], [0.0; 3]).is_empty());
+    }
+
+    #[test]
+    fn levels_are_seen_through_openings() {
+        let textures = || vec![Texture::solid([200, 0, 0]), Texture::solid([0, 200, 0])];
+        let level = |walls| Scene { surfaces: walls, textures: textures(), ..Scene::default() };
+        // Something of the level itself is behind the opening, and something
+        // of the other one before it.
+        let here = level(vec![wall(90.0, 0, 1.0)]);
+        let there = level(vec![wall(-20.0, 0, 0.5), wall(300.0, 1, 1.0)]);
+        let near = level(vec![wall(20.0, 0, 0.5), wall(300.0, 1, 1.0)]);
+        let look = |there: &Scene, distance: f32, y: f32| {
+            let corners = [(y - 9.0, -9.0), (y + 9.0, -9.0), (y + 9.0, 9.0), (y - 9.0, 9.0)];
+            let opening = corners.map(|(y, z)| [distance, y, z]);
+            let part =
+                |scene, opening| Part { scene, actors: Actors::default(), camera: CAMERA, opening };
+            let mut frame = Frame::new(9, 9);
+            frame.draw(&[part(&here, None), part(there, Some((opening, None)))], 0.0, 0.0);
+            frame.pixels[4 * 9 + 4]
+        };
+        for distance in [50.0, 4.0, 0.2, 0.001, 0.0] {
+            assert_eq!(look(&there, distance, 0.0), 0x0000_c800, "at {distance}");
+        }
+        assert_eq!(look(&near, 50.0, 0.0), 0x0000_c800, "without what is before it");
+        assert_eq!(look(&there, 50.0, 30.0), 0x00c8_0000, "beside it");
+        assert_eq!(look(&there, 95.0, 0.0), 0x00c8_0000, "behind a wall");
     }
 
     #[test]
@@ -492,7 +701,8 @@ mod tests {
         };
         let mut frame = Frame::new(9, 9);
         let mut center = |scene: &Scene, seconds| {
-            frame.draw(scene, &Actors::default(), &CAMERA, 0.0, seconds);
+            let part = Part { scene, actors: Actors::default(), camera: CAMERA, opening: None };
+            frame.draw(&[part], 0.0, seconds);
             frame.pixels[4 * 9 + 4]
         };
         assert_eq!(center(&scene, 1.0 / FRAMES_PER_SECOND), 0x00c8_0000);

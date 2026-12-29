@@ -54,6 +54,11 @@ impl Solid {
     pub fn new(corners: [Point; 3], slide: Option<Slide>) -> Self {
         Self { corners, slide, bounds: Bounds::around(&corners) }
     }
+
+    /// Whether it never moves and may be in the box around some corners.
+    pub fn is_fixed_near(&self, corners: &[Point]) -> bool {
+        self.slide.is_none() && self.bounds.touches(&Bounds::around(corners))
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -87,7 +92,7 @@ impl Walker {
             // Never leave the level, even where it has holes, and do not get
             // squeezed through walls in tight places.
             let shift = (x - old[0]).hypot(y - old[1]);
-            if shift < RADIUS && floor_below(scene, [x, y, self.feet + STEP]).is_some() {
+            if shift < RADIUS && ground_below(scene, [x, y, self.feet + STEP]).is_some() {
                 (camera.position[0], camera.position[1]) = (x, y);
                 self.climb([x, y], scene);
             }
@@ -99,13 +104,13 @@ impl Walker {
     }
 
     fn climb(&mut self, [x, y]: [f32; 2], scene: &Scene) {
-        if let Some(floor) = floor_below(scene, [x, y, self.feet + STEP]) {
+        if let Some(floor) = ground_below(scene, [x, y, self.feet + STEP]) {
             self.feet = self.feet.max(floor);
         }
     }
 
     fn fall(&mut self, [x, y]: [f32; 2], scene: &Scene, jump: bool, seconds: f32) {
-        let Some(floor) = floor_below(scene, [x, y, self.feet + STEP]) else {
+        let Some(floor) = ground_below(scene, [x, y, self.feet + STEP]) else {
             self.rise = 0.0;
             return;
         };
@@ -145,7 +150,7 @@ impl Walker {
                 [x - RADIUS, y - RADIUS, low - RADIUS],
                 [x + RADIUS, y + RADIUS, high + RADIUS],
             ]);
-            for solid in solids(scene, reach) {
+            for solid in solids_on_the_way(scene, reach) {
                 for height in heights {
                     let center = [place[0], place[1], self.feet + height];
                     let away = subtract(center, nearest(center, &solid));
@@ -187,9 +192,34 @@ pub fn obstacle(scene: &Scene, from: Point, to: Point) -> Option<f32> {
     hits.map(|(part, _)| part).filter(|&part| part <= 1.0).min_by(f32::total_cmp)
 }
 
+/// For someone who may be leaving through an open gate: behind it, those of
+/// the next level.
+fn solids_on_the_way(scene: &Scene, reach: Bounds) -> impl Iterator<Item = [Point; 3]> {
+    let threshold = scene.threshold.as_ref();
+    let gate = threshold.and_then(|threshold| scene.gate(threshold.gate));
+    let is_here = move |corners: &[Point; 3]| {
+        gate.is_none_or(|gate| corners.iter().any(|&corner| gate.ahead(corner) > -1.0))
+    };
+    let next = threshold.map_or(&[][..], |threshold| &threshold.solids);
+    let next = next.iter().filter(move |solid| reach.touches(&solid.bounds));
+    solids(scene, reach).filter(is_here).chain(next.map(|solid| solid.corners))
+}
+
 pub fn floor_below(scene: &Scene, from: Point) -> Option<f32> {
-    let below = Bounds::around(&[from, [from[0], from[1], f32::NEG_INFINITY]]);
-    let heights = solids(scene, below).filter_map(|solid| height_at(&solid, from, 1.0));
+    highest(solids(scene, column_below(from)), from)
+}
+
+/// The floor for someone who may be leaving the level.
+fn ground_below(scene: &Scene, from: Point) -> Option<f32> {
+    highest(solids_on_the_way(scene, column_below(from)), from)
+}
+
+fn column_below(from: Point) -> Bounds {
+    Bounds::around(&[from, [from[0], from[1], f32::NEG_INFINITY]])
+}
+
+fn highest(solids: impl Iterator<Item = [Point; 3]>, from: Point) -> Option<f32> {
+    let heights = solids.filter_map(|solid| height_at(&solid, from, 1.0));
     heights.filter(|&height| height <= from[2]).max_by(f32::total_cmp)
 }
 

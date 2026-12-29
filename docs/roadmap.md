@@ -5,7 +5,7 @@ files of an original installation.
 
 1. **Archives and images** (done): `formats`, inspected with `parkan-data`.
 2. **Walkable levels** (done): `viewer`; walls, doors, lifts, and gates that
-   join levels into stations.
+   join levels into stations. The next level is seen through an open gate.
 3. **Indoor action** (done): robots, weapons, items, helmet, sound and music,
    saves. Robots behave as in the original. Who is on board, what is found,
    how robots feel about the player at first, and the goal, to clear a

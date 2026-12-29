@@ -18,7 +18,7 @@ pub const CLANS: usize = 10;
 pub const ITEMS: usize = 26;
 pub const EMBRYO: usize = 6;
 const CORPSE: usize = 7;
-const FUEL: usize = 8;
+pub const FUEL: usize = 8;
 pub const PIRATES: u8 = 2;
 /// A clan that thinks less of the player attacks.
 pub const HATE: i32 = -5;
@@ -160,6 +160,8 @@ pub struct Capsule {
 pub enum Event {
     /// A place, how large, and how many pieces fly off.
     Explosion(Vector, f64, usize),
+    /// A ship comes or goes: where, and how large.
+    Flash(Vector, f64),
     /// A shot hits a ship.
     Spark(Vector),
     Gun(Vector),
@@ -235,6 +237,25 @@ impl Flight {
             flight.player.frame = Frame::default().facing(ahead);
         }
         flight
+    }
+
+    /// Whether nothing in a saved flight points to what is not there.
+    pub fn is_valid(&self) -> bool {
+        let body = |body: usize| body < self.bodies.len();
+        let target = |target: Option<Target>| !matches!(target, Some(Target::Body(i)) if !body(i));
+        let clan = |clan: u8| usize::from(clan) < CLANS;
+        self.random.is_valid()
+            && self.player.is_valid()
+            && target(self.player.target)
+            && self.ships.values().all(|ship| {
+                ship.class < CLASSES.len()
+                    && clan(ship.clan)
+                    && body(ship.home)
+                    && target(ship.target)
+            })
+            && self.shots.iter().all(|shot| shot.kind < GUN_POWER.len())
+            && self.missiles.iter().all(|missile| missile.kind < MISSILES.len())
+            && self.capsules.iter().all(|capsule| capsule.item < ITEMS)
     }
 
     /// Comes into a system, far above its planets.
@@ -650,6 +671,27 @@ impl Flight {
                 _ => {}
             }
         }
+    }
+
+    /// Beside a ship again.
+    pub(crate) fn undock(&mut self, id: ShipId) {
+        if let Some(ship) = self.ships.get(&id) {
+            let away = unit(subtract(self.player.position, ship.position));
+            let size = CLASSES[ship.class].size;
+            self.player.position = add(ship.position, scale(away, size * 2.0));
+            self.player.frame = self.player.frame.facing(away);
+        }
+    }
+
+    /// The planets break to pieces.
+    pub(crate) fn lose_planets(&mut self) {
+        for body in self.bodies.iter().skip(1) {
+            self.events.push(Event::Explosion(body.position, body.radius * 1.5, 25));
+        }
+        self.bodies.retain(|body| body.kind == BodyKind::Star);
+        // Nobody has a home here any more.
+        self.ships.clear();
+        self.player.target = None;
     }
 
     /// Back in space, facing away from a body.

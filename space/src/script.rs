@@ -1,0 +1,182 @@
+//! Meetings that wait for the player in some systems.
+
+use crate::campaign::Campaign;
+use crate::class::CLASSES;
+use crate::flight::{
+    BodyKind, Capsule, Event, Flight, ITEMS, Maneuver, Role, Ship, ShipId, Target,
+};
+use crate::vector::{Frame, Vector, add, distance, scale, subtract, unit};
+use parkan_formats::scenario::{self, Newcomer};
+use serde::{Deserialize, Serialize};
+
+/// Robbers want half of the fuel.
+pub const ROBBERS: usize = 1;
+/// The transport that knows about the lost ship.
+pub const RESCUE: usize = 2;
+pub const STATION: usize = 4;
+/// Roles from here on attack.
+const ATTACK: u32 = 10;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Script {
+    /// From 1.
+    pub number: usize,
+    /// When what the events wait for happened.
+    started: Vec<Option<u64>>,
+    done: Vec<bool>,
+    /// Those that came, in order. Capsules are nothing.
+    ships: Vec<Option<ShipId>>,
+}
+
+impl Script {
+    pub fn new(number: usize, events: &[scenario::Event], now: u64) -> Self {
+        Self {
+            number,
+            started: events.iter().map(|event| event.active.then_some(now)).collect(),
+            done: vec![false; events.len()],
+            ships: Vec::new(),
+        }
+    }
+
+    fn start(&mut self, trigger: usize, now: u64) {
+        if let Some(started) = self.started.get_mut(trigger) {
+            started.get_or_insert(now);
+        }
+    }
+}
+
+fn place(flight: &Flight, [right, down, ahead]: [i32; 3]) -> Vector {
+    let Frame { right: x, down: y, ahead: z } = flight.player.frame;
+    let place = add(scale(x, right.into()), scale(y, down.into()));
+    add(flight.player.position, add(place, scale(z, ahead.into())))
+}
+
+impl Campaign {
+    /// Lets something happen that events of the meeting wait for.
+    pub(crate) fn trigger(&mut self, script: usize, trigger: usize) {
+        let now = self.flight.time;
+        if let Some(running) = self.script.as_mut().filter(|running| running.number == script) {
+            running.start(trigger, now);
+        }
+    }
+
+    /// Whether robbers of a meeting wait for fuel.
+    pub(crate) fn wants_ransom(&self, id: ShipId) -> bool {
+        self.script.as_ref().is_some_and(|script| {
+            script.number == ROBBERS
+                && script.started.get(1) == Some(&None)
+                && script.ships.contains(&Some(id))
+        })
+    }
+
+    pub(crate) fn is_from_script(&self, id: ShipId) -> bool {
+        self.script.as_ref().is_some_and(|script| script.ships.contains(&Some(id)))
+    }
+
+    pub(crate) fn run_script(&mut self) {
+        let Some(mut script) = self.script.take() else { return };
+        let events =
+            script.number.checked_sub(1).and_then(|number| self.scenes.get(number)).cloned();
+        for (i, event) in events.iter().flatten().enumerate() {
+            let started = script.started.get(event.trigger).copied().flatten();
+            let due =
+                started.is_some_and(|started| started + u64::from(event.delay) <= self.flight.time);
+            if !due || script.done.get(i).copied().unwrap_or(true) {
+                continue;
+            }
+            script.done[i] = true;
+            for newcomer in &event.ships {
+                let ship = self.bring(&script, newcomer);
+                script.ships.push(ship);
+                let line = newcomer.line.checked_sub(1).and_then(|line| event.lines.get(line));
+                if let Some(line) = line {
+                    self.say(String::from_utf8_lossy(line));
+                }
+            }
+            if event.ships.is_empty()
+                && let Some(line) = event.lines.first()
+            {
+                self.say(String::from_utf8_lossy(line));
+            }
+            let known = |numbers: &[usize]| -> Vec<ShipId> {
+                numbers.iter().filter_map(|&i| script.ships.get(i).copied().flatten()).collect()
+            };
+            for id in known(&event.leaving) {
+                if let Some(ship) = self.flight.ships.get_mut(&id) {
+                    ship.attacking = false;
+                    ship.target = Some(Target::Body(ship.home));
+                    ship.speed = CLASSES[ship.class].cruise;
+                }
+            }
+            for id in known(&event.vanishing) {
+                if let Some(ship) = self.flight.ships.remove(&id) {
+                    self.flight
+                        .events
+                        .push(Event::Flash(ship.position, CLASSES[ship.class].size * 3.0));
+                    self.flight.forget(id);
+                }
+            }
+        }
+        self.script = Some(script);
+    }
+
+    fn bring(&mut self, script: &Script, newcomer: &Newcomer) -> Option<ShipId> {
+        let position = place(&self.flight, newcomer.position);
+        if newcomer.capsule {
+            let item = usize::try_from(newcomer.role).ok().filter(|&item| item < ITEMS)?;
+            self.flight.capsules.push(Capsule { item, count: 1, position, goal: [0.0; 3] });
+            return None;
+        }
+        let builders = &self.map.systems[self.flight.system].clans;
+        let builder = builders.get(newcomer.builder).or(builders.first()).copied().unwrap_or(2);
+        let class = usize::from(builder).min(CLASSES.len() - 1);
+        let clan = newcomer.clan.unwrap_or(match newcomer.role % ATTACK {
+            2 => crate::flight::PIRATES,
+            _ => builder.min(8),
+        });
+        let home = nearest_planet(&self.flight, position);
+        let target = match newcomer.target {
+            scenario::Target::Player => Some(Target::Player),
+            scenario::Target::Planet => Some(Target::Body(home)),
+            scenario::Target::Ship(ship) => {
+                script.ships.get(ship).copied().flatten().map(Target::Ship)
+            }
+        };
+        let goal = target.and_then(|target| self.flight.place(target)).unwrap_or_default();
+        let mut cargo = [0; ITEMS];
+        cargo[crate::flight::EMBRYO] = 1;
+        if newcomer.flash > 0.0 {
+            self.flight.events.push(Event::Flash(position, newcomer.flash.into()));
+        }
+        let role = match newcomer.role % ATTACK {
+            1 => Role::Transport,
+            2 => Role::Pirate,
+            _ => Role::Guard,
+        };
+        Some(self.flight.add_ship(Ship {
+            class,
+            clan,
+            role,
+            attacking: newcomer.role >= ATTACK,
+            position,
+            frame: Frame::default().facing(unit(subtract(goal, position))),
+            speed: CLASSES[class].cruise,
+            target,
+            home,
+            hull: CLASSES[class].hull,
+            damage: 0,
+            maneuver: Maneuver::Free,
+            ready: self.flight.tick,
+            orbit: 0.0,
+            cargo,
+        }))
+    }
+}
+
+/// The star if there are no planets.
+fn nearest_planet(flight: &Flight, place: Vector) -> usize {
+    let planets = flight.bodies.iter().enumerate();
+    let planets = planets.filter(|(_, body)| matches!(body.kind, BodyKind::Planet(_)));
+    let away = |body: &crate::flight::Body| distance(body.position, place);
+    planets.min_by(|a, b| away(a.1).total_cmp(&away(b.1))).map_or(0, |(i, _)| i)
+}

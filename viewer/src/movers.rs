@@ -6,6 +6,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// `kind` of a wall that is half of a double door.
 const HALF_DOOR: i16 = 2;
+/// The other side of a door, or a leaf before a gate.
+const BACK: i16 = 5;
+/// Leaves are as near to their gate.
+const LEAF_DISTANCE: f32 = 20.0;
 
 // Doors and lifts work by themselves here; in the game some need a button.
 const REACH: f32 = 260.0;
@@ -59,11 +63,6 @@ impl Mover {
 
     fn new(center: Point, lift: Option<Lift>, gate: Option<usize>) -> Self {
         Self { center, open: 0.0, moving: false, lift, gate }
-    }
-
-    /// Whether a player fits through.
-    pub fn is_open(&self) -> bool {
-        self.open > 0.9
     }
 
     /// Reacts to a player whose feet are at a place, and to robots, who open
@@ -163,12 +162,46 @@ pub fn find(level: &Level) -> (Vec<Mover>, HashMap<usize, Slide>) {
         }
     }
     for (gate, walls) in gates {
-        let distance = [0.0, 0.0, bounds(level, &walls).1[2]];
+        let leaves: Vec<_> = walls.iter().flat_map(|&i| leaves(level, &level.walls[i])).collect();
+        let height = bounds(level, &walls).1[2];
+        // What is left of a gate behind leaves is a sill, which gets out of the
+        // way downward.
+        let distance = [0.0, 0.0, if leaves.is_empty() { height } else { -height }];
         let slide = Slide { mover: movers.len(), start: [0.0; 3], distance };
         slides.extend(walls.iter().map(|&wall| (wall, slide)));
-        movers.push(Mover::new(middle(level, &walls), None, Some(gate)));
+        let center = middle(level, &walls);
+        for leaf in leaves {
+            let (low, size) = bounds(level, &[leaf]);
+            let across = usize::from(size[1] > size[0]);
+            let outward = (low[across] + size[across] / 2.0 - center[across]).signum();
+            let mut distance = [0.0; 3];
+            distance[across] = size[across] * outward;
+            slides.insert(leaf, Slide { distance, ..slide });
+        }
+        movers.push(Mover::new(center, None, Some(gate)));
     }
     (movers, slides)
+}
+
+/// The walls right before a gate that close it, if it is not closed by itself.
+pub fn leaves(level: &Level, gate: &Polygon) -> Vec<usize> {
+    let corners = level.positions(gate);
+    let front = normal(corners);
+    let across = [-front[1], front[0], 0.0];
+    let side = |axis: Point, place: Point| dot(subtract(place, corners[0]), axis);
+    let sides = corners.map(|corner| side(across, corner));
+    let low = sides.into_iter().fold(f32::INFINITY, f32::min) - 1.0;
+    let high = sides.into_iter().fold(f32::NEG_INFINITY, f32::max) + 1.0;
+    let is_leaf = |wall: &Polygon| {
+        wall.kind == BACK
+            && wall.door.is_none()
+            && level.positions(wall).iter().all(|&corner| {
+                (1.0..LEAF_DISTANCE).contains(&side(front, corner))
+                    && (low..high).contains(&side(across, corner))
+                    && (corner[2] - corners[0][2]).abs() < REACH
+            })
+    };
+    (0..level.walls.len()).filter(|&i| is_leaf(&level.walls[i])).collect()
 }
 
 fn add_door(level: &Level, walls: &[usize], mover: usize, slides: &mut HashMap<usize, Slide>) {
@@ -305,9 +338,33 @@ mod tests {
         gate.update([900.0, 0.0, 0.0], &[place], 1.0);
         assert!(gate.open < 1e-6, "a robot has no business outside");
         gate.update(place, &[], 0.1);
-        assert!(gate.open > 0.0 && !gate.is_open(), "takes its time");
+        assert!(gate.open > 0.0 && gate.open < 0.9, "takes its time");
         gate.update(place, &[], 1.0);
-        assert!(gate.is_open());
+        assert!(gate.open > 0.9);
+    }
+
+    #[test]
+    fn leaves_before_a_gate_slide_apart() {
+        let mut level = Level::default();
+        // From the side the normal points to, 16 before a low sill.
+        let leaf = |left: f32| {
+            [[left, 16.0], [left - 100.0, 16.0]].map(|[x, y]| [[x, y, 0.0], [x, y, 200.0]])
+        };
+        let quad = |[[a, b], [c, d]]: [[Point; 2]; 2]| [a, c, d, b];
+        let sill = [[200.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 16.0], [200.0, 0.0, 16.0]];
+        let sill = polygon(&mut level.vertices, sill, 51);
+        level.walls.push(Polygon { gate: Some(1), ..sill });
+        for (corners, kind) in [(leaf(200.0), BACK), (leaf(100.0), BACK), (leaf(100.0), 0)] {
+            let wall = polygon(&mut level.vertices, quad(corners), kind);
+            level.walls.push(wall);
+        }
+        let (movers, slides) = find(&level);
+        assert_eq!((movers.len(), movers[0].gate), (1, Some(1)));
+        let distance = |wall: usize| slides.get(&wall).map(|slide| slide.distance);
+        assert_eq!(distance(0), Some([0.0, 0.0, -16.0]));
+        assert_eq!(distance(1), Some([100.0, 0.0, 0.0]));
+        assert_eq!(distance(2), Some([-100.0, 0.0, 0.0]));
+        assert_eq!(distance(3), None, "a plain wall");
     }
 
     #[test]

@@ -11,11 +11,11 @@ use parkan_formats::sprite::Sprite;
 use std::path::Path;
 
 /// The size of the screen the game was made for.
-const SCREEN: [usize; 2] = [640, 480];
+pub const SCREEN: [usize; 2] = [640, 480];
 const GAUGE_STEPS: i32 = 16;
-const GREEN: u32 = 0x0060_e060;
-const RED: u32 = 0x00f0_5040;
-const WHITE: u32 = 0x00e0_e0e0;
+pub const GREEN: u32 = 0x0060_e060;
+pub const RED: u32 = 0x00f0_5040;
+pub const WHITE: u32 = 0x00e0_e0e0;
 
 pub struct Hud {
     helmet: Sprite,
@@ -33,10 +33,6 @@ impl Hud {
         let gauge = |name: &str| -> Result<Vec<Sprite>> {
             (1..=GAUGE_STEPS).map(|i| sprite(&archive, &format!("{name}{i:02}.NGB"))).collect()
         };
-        let font = |archive: &Archive, name: &str| {
-            let entry = archive.find(name).with_context(|| format!("no font {name}"))?;
-            Font::parse(&archive.read(entry)?).with_context(|| name.to_owned())
-        };
         Ok(Self {
             helmet: sprite(&archive, "HEAD.NGB")?,
             energy: [gauge("LENERG")?, gauge("RENERG")?],
@@ -53,14 +49,16 @@ impl Hud {
         let weapon = &WEAPONS[player.weapon];
         let ammo = player.ammo[player.weapon];
         if helmet {
-            self.sprite(frame, &self.helmet);
+            paint(frame, &self.helmet, &self.palette);
             let health = step(player.health, MAX_HEALTH);
             let filled = step(ammo.cast_signed(), weapon.capacity.cast_signed());
             for (gauge, level) in self.energy.iter().zip([health, filled]) {
-                self.sprite(frame, &gauge[level]);
+                paint(frame, &gauge[level], &self.palette);
             }
             let damage = step(MAX_HEALTH - player.health, MAX_HEALTH);
-            self.damage.iter().for_each(|gauge| self.sprite(frame, &gauge[damage]));
+            for gauge in &self.damage {
+                paint(frame, &gauge[damage], &self.palette);
+            }
         }
         let color = if player.health > MAX_HEALTH / 4 { GREEN } else { RED };
         let (left, right, top) = if helmet { (112, 405, 395) } else { (12, 520, 430) };
@@ -97,33 +95,39 @@ impl Hud {
             centered(frame, &self.small, 140 + i * 15, WHITE, line);
         }
     }
+}
 
-    fn sprite(&self, frame: &mut Frame, sprite: &Sprite) {
-        let [left, top] = [sprite.left, sprite.top].map(|side| usize::try_from(side).unwrap_or(0));
-        let width = frame.width;
-        // Where the pixels of a row belong, which is the same for all rows.
-        let columns: Vec<_> = (0..sprite.width).map(|x| scaled(left + x, width, 0)).collect();
-        for (y, pixels) in sprite.pixels.chunks_exact(sprite.width).enumerate() {
-            let rows = scaled(top + y, frame.height, 1);
-            for (pixel, column) in pixels.iter().zip(&columns) {
-                if let Some(index) = pixel {
-                    let [r, g, b] = self.palette.color(*index);
-                    let color = u32::from_be_bytes([0, r, g, b]);
-                    for y in rows.clone() {
-                        frame.pixels[y * width..][column.clone()].fill(color);
-                    }
+pub fn font(archive: &Archive, name: &str) -> Result<Font> {
+    let entry = archive.find(name).with_context(|| format!("no font {name}"))?;
+    Font::parse(&archive.read(entry)?).with_context(|| name.to_owned())
+}
+
+pub fn sprite(archive: &Archive, name: &str) -> Result<Sprite> {
+    let entry = archive.find(name).with_context(|| format!("no picture {name}"))?;
+    Sprite::parse(&archive.read(entry)?).with_context(|| name.to_owned())
+}
+
+/// Draws a picture where it belongs on the screen.
+pub fn paint(frame: &mut Frame, sprite: &Sprite, palette: &Palette) {
+    let [left, top] = [sprite.left, sprite.top].map(|side| usize::try_from(side).unwrap_or(0));
+    let width = frame.width;
+    // Where the pixels of a row belong, which is the same for all rows.
+    let columns: Vec<_> = (0..sprite.width).map(|x| scaled(left + x, width, 0)).collect();
+    for (y, pixels) in sprite.pixels.chunks_exact(sprite.width).enumerate() {
+        let rows = scaled(top + y, frame.height, 1);
+        for (pixel, column) in pixels.iter().zip(&columns) {
+            if let Some(index) = pixel {
+                let [r, g, b] = palette.color(*index);
+                let color = u32::from_be_bytes([0, r, g, b]);
+                for y in rows.clone() {
+                    frame.pixels[y * width..][column.clone()].fill(color);
                 }
             }
         }
     }
 }
 
-fn sprite(archive: &Archive, name: &str) -> Result<Sprite> {
-    let entry = archive.find(name).with_context(|| format!("no picture {name}"))?;
-    Sprite::parse(&archive.read(entry)?).with_context(|| name.to_owned())
-}
-
-fn text(frame: &mut Frame, font: &Font, at: [usize; 2], color: u32, line: &str) {
+pub fn text(frame: &mut Frame, font: &Font, at: [usize; 2], color: u32, line: &str) {
     let mut x = at[0];
     for byte in line.bytes() {
         let glyph = &font.glyphs[usize::from(byte)];
@@ -136,7 +140,7 @@ fn text(frame: &mut Frame, font: &Font, at: [usize; 2], color: u32, line: &str) 
     }
 }
 
-fn centered(frame: &mut Frame, font: &Font, y: usize, color: u32, line: &str) {
+pub fn centered(frame: &mut Frame, font: &Font, y: usize, color: u32, line: &str) {
     let width: usize = line.bytes().map(|c| font.glyphs[usize::from(c)].advance).sum();
     text(frame, font, [(SCREEN[0].saturating_sub(width)) / 2, y], color, line);
 }
@@ -153,7 +157,7 @@ fn scaled(at: usize, full: usize, axis: usize) -> std::ops::Range<usize> {
     edge(at)..edge(at + 1)
 }
 
-fn fill(frame: &mut Frame, [x, y]: [usize; 2], color: u32) {
+pub fn fill(frame: &mut Frame, [x, y]: [usize; 2], color: u32) {
     for y in scaled(y, frame.height, 1) {
         for x in scaled(x, frame.width, 0) {
             frame.pixels[y * frame.width + x] = color;

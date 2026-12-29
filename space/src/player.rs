@@ -1,7 +1,7 @@
 //! The player's ship: energy, damage, weapons and what it carries.
 
 use crate::class::GUN_POWER;
-use crate::flight::{EMBRYO, Event, Flight, ITEMS, Owner, Target};
+use crate::flight::{EMBRYO, Event, FUEL, Flight, ITEMS, Owner, Target};
 use crate::random::Random;
 use crate::vector::{Frame, Vector, add, dot, scale, subtract, unit};
 use serde::{Deserialize, Serialize};
@@ -22,12 +22,12 @@ pub mod system {
     pub const ENGINE: usize = 3;
     pub const HULL: usize = 4;
     pub const LIFE: usize = 5;
+    pub const COMPUTER: usize = 6;
 }
 
 // Items.
 const FIRST_DRONE: usize = 2;
 const DRONES: usize = 4;
-pub const FUEL: usize = 8;
 const RECOVERY_UNIT: usize = 14;
 const POWER_GENERATOR: usize = 16;
 const NUCLEAR_GUN: usize = 17;
@@ -122,6 +122,10 @@ impl Default for Player {
 }
 
 impl Player {
+    pub(crate) fn is_valid(&self) -> bool {
+        self.missile < MISSILE_ITEMS.len() && self.systems.iter().all(|value| *value <= WHOLE)
+    }
+
     pub fn is_dead(&self) -> bool {
         self.systems[system::HULL] <= 0 || self.systems[system::LIFE] <= 0
     }
@@ -249,7 +253,7 @@ impl Player {
 }
 
 #[allow(clippy::cast_possible_truncation, reason = "speeds are small")]
-fn whole_number(value: f64) -> i32 {
+pub(crate) fn whole_number(value: f64) -> i32 {
     value as i32
 }
 

@@ -1,0 +1,269 @@
+//! Tests of the whole space game: from the first jumper to the end.
+
+use crate::campaign::{Campaign, KEY, LARGE_JUMPER, NoJump, SMALL_JUMPER};
+use crate::contact::Offer;
+use crate::flight::{BodyKind, EMBRYO, FUEL, Role, Target};
+use crate::galaxy::{EMPTY, PARKAN};
+use crate::mission::Task;
+use crate::player::{Controls, WHOLE};
+use crate::visit::{Deeds, NoDeal, Place, Secret, Stay};
+
+fn start(seed: u64) -> Campaign {
+    Campaign::new(seed, Vec::new())
+}
+
+/// The body of a planet of this system.
+fn body(campaign: &Campaign, planet: usize) -> usize {
+    let bodies = &campaign.flight.bodies;
+    bodies.iter().position(|body| body.kind == BodyKind::Planet(planet)).unwrap()
+}
+
+fn land(campaign: &mut Campaign, planet: usize) -> Stay {
+    let body = body(campaign, planet);
+    campaign.land(body).unwrap()
+}
+
+/// What the player did, without a change of what the clan thinks.
+fn deeds(campaign: &Campaign, stay: &Stay) -> Deeds {
+    let relation = campaign.flight.relations[usize::from(stay.clan)];
+    Deeds { relation, ..Deeds::default() }
+}
+
+fn first_planet(campaign: &Campaign) -> usize {
+    campaign.map.systems[campaign.flight.system].planets.start
+}
+
+#[test]
+fn the_first_news_leads_to_a_jumper_that_opens_the_way() {
+    let mut campaign = start(5);
+    let other = usize::from(campaign.flight.system == 0);
+    assert_eq!(campaign.can_jump(other), Err(NoJump::NoJumper));
+    let text = campaign.tell();
+    assert!(text.contains("LOOKING FOR JUMPER"), "{text}");
+    let planet = campaign.map.planets.iter().position(|planet| planet.item == Some(13)).unwrap();
+    assert_eq!(campaign.map.planets[planet].system, campaign.flight.system);
+    let stay = land(&mut campaign, planet);
+    assert_eq!(stay.world, "JUMPER");
+    assert!(stay.finds.contains(&(SMALL_JUMPER, 1)));
+    let deeds = Deeds { taken: vec![(SMALL_JUMPER, 1)], ..deeds(&campaign, &stay) };
+    campaign.leave(&stay, &deeds);
+    assert_eq!(campaign.stores[planet].count(SMALL_JUMPER), 0);
+
+    campaign.flight.player.items[FUEL] = 100_000;
+    let hidden = campaign.map.systems.len() - 1;
+    assert_eq!(campaign.can_jump(hidden), Err(NoJump::NoLargeJumper));
+    let (time, cost) = (campaign.flight.time, campaign.can_jump(other).unwrap());
+    campaign.jump(other).unwrap();
+    assert_eq!(campaign.flight.system, other);
+    assert_eq!(campaign.fuel(), 100_000 - cost);
+    assert!(campaign.flight.time > time && campaign.is_valid());
+    campaign.flight.player.items[FUEL] = 0;
+    assert!(matches!(campaign.can_jump(0), Err(NoJump::Fuel(_))) || other == 0);
+}
+
+#[test]
+fn colonies_trade_and_repair() {
+    let mut campaign = start(8);
+    let planet = first_planet(&campaign);
+    let there = &mut campaign.map.planets[planet];
+    (there.clan, there.plant, there.plant_robots, there.organic) = (3, 2, 4, 5);
+    campaign.stores[planet].stock[0] = 2.0;
+    campaign.stores[planet].stock[FUEL] = 5000.0;
+    campaign.flight.player.items[FUEL] = 1000;
+    let stay = land(&mut campaign, planet);
+    let missiles = campaign.flight.player.items[0];
+    campaign.buy(&stay, 0).unwrap();
+    assert_eq!(campaign.flight.player.items[0], missiles + 1);
+    assert!(campaign.fuel() < 1000);
+    let fuel = campaign.fuel();
+    campaign.sell(&stay, 0).unwrap();
+    assert!(campaign.fuel() > fuel && campaign.fuel() <= 1000);
+    assert_eq!(campaign.buy(&stay, SMALL_JUMPER), Err(NoDeal::NotSold));
+    campaign.flight.player.items[FUEL] = 0;
+    assert_eq!(campaign.buy(&stay, 0), Err(NoDeal::NoFuel));
+
+    assert_eq!(campaign.repair_price(&stay), None);
+    campaign.flight.player.systems[2] = 5;
+    assert_eq!(campaign.repair_price(&stay), Some(100));
+    assert_eq!(campaign.repair(&stay), Err(NoDeal::NoFuel));
+    campaign.flight.player.items[FUEL] = 100;
+    campaign.repair(&stay).unwrap();
+    assert_eq!((campaign.fuel(), campaign.flight.player.systems[2]), (0, WHOLE));
+}
+
+#[test]
+fn two_robots_found_a_colony() {
+    let mut campaign = start(8);
+    let planet = first_planet(&campaign);
+    let there = &mut campaign.map.planets[planet];
+    (there.clan, there.mine, there.mine_robots) = (EMPTY, 0, 0);
+    (there.plant, there.plant_robots, there.defenders) = (0, 0, 0);
+    campaign.stores[planet].stock[EMBRYO] = 0.0;
+    campaign.flight.player.items[EMBRYO] = 2;
+    let stay = land(&mut campaign, planet);
+    campaign.sell(&stay, EMBRYO).unwrap();
+    campaign.sell(&stay, EMBRYO).unwrap();
+    let deeds = deeds(&campaign, &stay);
+    campaign.leave(&stay, &deeds);
+    let there = &campaign.map.planets[planet];
+    assert_eq!((there.clan, there.mine, there.mine_robots), (PARKAN, 1, 2));
+}
+
+#[test]
+fn a_beaten_colony_changes_hands() {
+    let mut campaign = start(8);
+    let planet = first_planet(&campaign);
+    let there = &mut campaign.map.planets[planet];
+    (there.clan, there.mine_robots, there.plant_robots) = (3, 4, 0);
+    let stay = land(&mut campaign, planet);
+    assert!(stay.robots >= 4 && !stay.own);
+    let deeds = Deeds { broken: stay.robots, cleared: true, relation: -50, ..Deeds::default() };
+    campaign.leave(&stay, &deeds);
+    assert_eq!(campaign.map.planets[planet].clan, PARKAN);
+    assert_eq!(campaign.map.planets[planet].mine_robots, 0);
+    assert_eq!(campaign.flight.relations[usize::from(stay.clan)], -50);
+}
+
+#[test]
+fn ships_sell_what_they_have() {
+    let mut campaign = start(8);
+    let ship = campaign.flight.ships.iter().find(|(_, ship)| ship.role == Role::Transport);
+    let id = *ship.unwrap().0;
+    let ship = campaign.flight.ships.get_mut(&id).unwrap();
+    ship.cargo = [0; crate::flight::ITEMS];
+    (ship.cargo[EMBRYO], ship.cargo[0]) = (1, 3);
+    let clan = usize::from(ship.clan);
+    campaign.flight.relations[clan] = 0;
+    campaign.flight.player.items[FUEL] = 1000;
+    campaign.flight.player.target = Some(Target::Ship(id));
+    campaign.meet_target();
+    let (offer, price) = campaign.contact.as_ref().unwrap().offer.unwrap();
+    assert_eq!(offer, Offer::Item(0));
+    assert!(campaign.accept());
+    assert_eq!(campaign.fuel(), 1000 - price);
+    assert_eq!(campaign.flight.ships[&id].cargo[0], 2);
+    assert_eq!(campaign.flight.capsules.len(), 1);
+    assert!(!campaign.accept(), "only once");
+}
+
+#[test]
+fn hunters_are_fought_for_pay() {
+    let mut campaign = start(8);
+    let planet = first_planet(&campaign);
+    campaign.map.planets[planet].clan = 3;
+    campaign.map.planets[planet].mine_robots = 4;
+    campaign.stores[planet].stock[FUEL] = 50_000.0;
+    let body = body(&campaign, planet);
+    let mission = (0..200).filter_map(|_| campaign.offer_mission(body, planet));
+    let mission = mission.into_iter().find(|mission| mission.task == Task::Hunt).unwrap();
+    let (pay, goal) = (mission.pay, mission.body);
+    campaign.mission = Some(mission);
+    campaign.flight.player.position = campaign.flight.bodies[goal].position;
+    campaign.flight.player.position[0] += 30_000.0;
+    let fuel = campaign.fuel();
+    campaign.follow_mission();
+    assert!(campaign.mission.as_ref().unwrap().started);
+    campaign.follow_mission();
+    assert!(campaign.mission.is_some(), "they are still there");
+    let relation = campaign.flight.relations[3];
+    campaign.flight.ships.retain(|_, ship| ship.role != Role::Pirate);
+    campaign.follow_mission();
+    assert!(campaign.mission.is_none());
+    assert_eq!(campaign.fuel(), fuel + pay);
+    assert_eq!(campaign.flight.relations[3], relation + 10);
+}
+
+#[test]
+fn the_story_can_be_played_to_its_end() {
+    for seed in 1..20 {
+        let mut campaign = start(seed);
+        campaign.flight.player.items[SMALL_JUMPER] = 1;
+        campaign.flight.player.items[FUEL] = 1_000_000;
+        for step in 0..8 {
+            assert_eq!(campaign.story.step, step);
+            campaign.tell();
+        }
+        let wanderer = campaign.story.wanderer.unwrap();
+        campaign.tell();
+        assert_eq!(campaign.story.step, 8, "not without the large jumper");
+
+        campaign.jump(wanderer).unwrap();
+        let ship = campaign.flight.ships.iter().find(|(_, ship)| ship.cargo[LARGE_JUMPER] > 0);
+        let id = *ship.unwrap().0;
+        let stay = campaign.board(id).unwrap();
+        assert!(stay.world == "SHIP10" && stay.robots == 0);
+        let taken = Deeds { taken: vec![(LARGE_JUMPER, 1)], ..deeds(&campaign, &stay) };
+        campaign.leave(&stay, &taken);
+        while campaign.story.step < 12 {
+            let step = campaign.story.step;
+            campaign.tell();
+            assert_eq!(campaign.story.step, step + 1, "seed {seed}");
+        }
+
+        let hegemount = campaign.story.vanished.unwrap();
+        campaign.jump(hegemount).unwrap();
+        assert_eq!(campaign.flight.bodies.len(), 1, "he is gone");
+        campaign.flight.player.items[KEY] = 1;
+        let machine = campaign.story.time_machine.unwrap();
+        campaign.jump(campaign.map.planets[machine].system).unwrap();
+        assert_eq!(land(&mut campaign, machine).secret, Some(Secret::TimeMachine));
+        campaign.go_back_in_time();
+        campaign.jump(hegemount).unwrap();
+        let planet = first_planet(&campaign);
+        let stay = land(&mut campaign, planet);
+        assert_eq!((stay.world.as_str(), stay.clan), ("STATION", 2));
+        let deeds = Deeds { cleared: true, relation: -1000, ..Deeds::default() };
+        campaign.leave(&stay, &deeds);
+        assert!(campaign.is_valid());
+
+        let teleport = campaign.story.teleport.expect("he tells about the teleport");
+        campaign.jump(campaign.story.teleport_system(&campaign.map).unwrap()).unwrap();
+        assert_eq!(land(&mut campaign, teleport).secret, Some(Secret::Teleport));
+        let mut beyond = start(seed + 100).map;
+        let base = beyond.systems.iter().position(|system| !system.planets.is_empty()).unwrap();
+        beyond.systems[base].event = 5;
+        campaign.teleport(beyond);
+        assert!(campaign.is_valid() && campaign.flight.system == base);
+        let planet = first_planet(&campaign);
+        assert_eq!(land(&mut campaign, planet).secret, Some(Secret::Shield));
+    }
+}
+
+#[test]
+fn long_games_stay_valid() {
+    for seed in 1..6 {
+        let mut campaign = start(seed);
+        campaign.flight.player.items[SMALL_JUMPER] = 1;
+        for step in 0..40 {
+            for tick in 0..300 {
+                let controls = Controls { faster: 1, fire: tick % 7 == 0, ..Controls::default() };
+                campaign.advance(&controls);
+                if tick % 50 == 0 {
+                    campaign.choose_target(true);
+                    campaign.accept();
+                }
+            }
+            campaign.flight.player.items[FUEL] = 50_000;
+            campaign.flight.player.systems = [WHOLE; 8];
+            let system = (campaign.flight.system * 7 + step + 1) % campaign.map.systems.len();
+            let _ = campaign.jump(system);
+            for body in 1..campaign.flight.bodies.len() {
+                // Nobody lands on a star, and some have a companion.
+                let Some(stay) = campaign.land(body) else {
+                    assert_eq!(campaign.flight.bodies[body].kind, BodyKind::Star);
+                    continue;
+                };
+                assert!(matches!(stay.place, Place::Planet(..) | Place::Moon(..)));
+                let deeds = deeds(&campaign, &stay);
+                campaign.leave(&stay, &deeds);
+            }
+            let ships: Vec<_> = campaign.flight.ships.keys().copied().collect();
+            for id in ships {
+                let stay = campaign.board(id).unwrap();
+                let deeds = deeds(&campaign, &stay);
+                campaign.leave(&stay, &deeds);
+            }
+            assert!(campaign.is_valid(), "seed {seed}, step {step}");
+        }
+    }
+}

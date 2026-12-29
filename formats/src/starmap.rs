@@ -2,6 +2,7 @@
 //! what lies behind the teleport. They are images of the game's memory.
 
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 const STARS: usize = 4;
@@ -20,7 +21,7 @@ const GROUP_COUNT: usize = 0x1d158;
 const GROUPS: usize = 0x1d15c;
 const GROUPS_END: usize = 0x1d24c;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct StarMap {
     /// Stars that are only seen from afar: their class and place.
     pub background: Vec<(u8, [i32; 3])>,
@@ -33,7 +34,7 @@ pub struct StarMap {
     pub group_names: Vec<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct System {
     pub sector: u8,
     pub group: u8,
@@ -55,7 +56,7 @@ pub struct System {
     pub pirate_base: Option<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Planet {
     pub radius: f32,
     /// The number within the system.
@@ -86,7 +87,7 @@ pub struct Planet {
     pub item: Option<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Satellite {
     pub radius: f32,
     pub order: u8,
