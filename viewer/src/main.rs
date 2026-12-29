@@ -4,7 +4,6 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
 
 mod assets;
-#[cfg_attr(not(test), expect(dead_code, reason = "the window does not show space yet"))]
 mod cockpit;
 mod game;
 mod hud;
@@ -19,9 +18,10 @@ mod robot;
 mod save;
 mod scene;
 mod session;
-#[cfg_attr(not(test), expect(dead_code, reason = "the window does not show space yet"))]
 mod sky;
 mod sound;
+mod starchart;
+mod voyage;
 mod walk;
 mod window;
 

@@ -7,14 +7,13 @@ files of an original installation.
 2. **Walkable levels** (done): `viewer`; walls, doors, lifts, and gates that
    join levels into stations. The next level is seen through an open gate.
 3. **Indoor action** (done): robots, weapons, items, helmet, sound and music,
-   saves. Robots behave as in the original. Who is on board, what is found,
-   how robots feel about the player at first, and the goal, to clear a
-   station, are inventions; the original gets them from the space game.
-4. **Indoor game as in the original** (`WALK3D.DLL`): computers and buttons,
-   inventory, cargo, dialogue, water. Lighting is done; lamps can be shot.
-5. **Video**: `NAV` (Indeo 3 and 4).
-6. **Space game** (`PARKAN.EXE`): star map, flight, trade, missions, and the
-   original menus and saves. By far the largest part.
+   saves. Robots behave as in the original.
+4. **Space game** (done, see `space.md`): star map, flight, fights, colonies,
+   trade, missions, contacts, meetings and the story to its end.
+5. **Closer to the original**: its pictures for computers, star map and menus,
+   ten saves instead of one, films of landings; computers and buttons in the
+   levels (`WALK3D.DLL`), dialogue, water.
+6. **Video**: `NAV` (Indeo 3 and 4).
 
 ## Known from the executables
 

@@ -1,9 +1,9 @@
 # parkan-I-ressurected
 Parkan: The Imperial Chronicles as native programs. You need an original copy.
 
-The indoor part, fighting through stations on foot, is playable natively on
-macOS, Linux and Windows. The space game is not there yet: see
-[the roadmap](docs/roadmap.md).
+The game runs natively on macOS, Linux and Windows: flying from star to star,
+trade, missions and the story, and fighting through stations and ships on
+foot. What still differs from the original is in [the roadmap](docs/roadmap.md).
 
 ## Launcher
 
@@ -24,20 +24,33 @@ for all commands.
 
 ## Playing
 
-    cargo run --release -p parkan-viewer -- "path/to/Parkan" LAB1
+    cargo run --release -p parkan-viewer -- "path/to/Parkan"
 
-Destroy the robots in all levels of a station. Outer doors lead from level to
-level; doors and lifts work by themselves.
+You begin near a planet. To land, choose it with V, let the autopilot (A)
+bring you near, and fly into it. Ships in orbit sell information (Tab, C),
+which leads to the jumper, and that to other stars (M). Fuel is money.
 
-| | | | |
+| In space | | | |
+|---|---|---|---|
+| Arrows, mouse | turn | Page Up, Home | roll |
+| + -, X | speed, boost | Space | fire |
+| Enter, W | missile, other kind | Shift | mine |
+| Tab, Z, V | target ship, next, planet | A | autopilot |
+| D | dock at a ship | C | pay what a ship asks |
+| I, O | drone out, back | M, N | star map, notes |
+| 0 S B G F E H P R | share out energy | F1, Backspace | damage, look back |
+
+| On foot | | | |
 |---|---|---|---|
 | Mouse, W A S D | look, move | Left button | shoot |
 | Space, Shift | jump, run | 1 2 3 4, wheel | weapons |
-| F5, F9 | save, load | Escape | pause, help, quit |
-| H, L, M | helmet, brightness, music | F, Page Up, Down | fly, other levels |
+| E | computer, trade, back to the ship | H, L | helmet, brightness |
 
-There are 48 stations and ships: `parkan-data list WLD.LIB` shows their names. The one
-saved game is in your own data folder, not in the game folder.
+F5 saves and F9 loads the one saved game, which is in your own data folder, not
+in the game folder. K turns the music off, Escape shows help and quits.
+
+With the name of a station or level, such as `LAB1`, only that is played, and
+Page Up and Down lead to others. `parkan-data list WLD.LIB` shows the names.
 
 Building on Linux needs the headers of ALSA (`libasound2-dev` on Debian).
 

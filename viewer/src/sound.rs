@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
 use parkan_formats::script::Script;
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,10 @@ const MUSIC_VOLUME: f32 = 0.35;
 /// How long one track takes to fade into another.
 const FADE_TIME: f32 = 1.5;
 
+/// By sector, as in the original.
+const SPACE: [&str; 6] =
+    ["Track05.ogg", "Track03.ogg", "Track02.ogg", "Track07.ogg", "Track06.ogg", "Track04.ogg"];
+
 /// The file of a track; `docs/music.md` says why these.
 fn track(tone: Tone) -> &'static str {
     match tone {
@@ -28,6 +33,7 @@ fn track(tone: Tone) -> &'static str {
         Tone::Fight => "Track06.ogg",
         Tone::Cleared => "Track03.ogg",
         Tone::Dead => "Track07.ogg",
+        Tone::Space(sector) => SPACE[usize::from(sector) % SPACE.len()],
     }
 }
 
@@ -37,6 +43,9 @@ pub struct Speaker {
     /// By their numbers in the script.
     effects: Vec<Option<Arc<[u8]>>>,
     noises: Vec<(Sink, Point)>,
+    space: Archive,
+    /// Sounds of the space game that were played so far.
+    known: HashMap<&'static str, Arc<[u8]>>,
     /// Nothing if the game has no files for music, as the version on a disc.
     music: Option<Music>,
 }
@@ -88,7 +97,9 @@ impl Speaker {
         let effects = script.sounds.iter().map(read).collect::<Result<_>>()?;
         let folder = find_file(game, "MUSIC")?;
         let music = folder.map(|folder| Music { folder, tracks: Vec::new(), muted: false });
-        Ok(Self { stream, archive, effects, noises: Vec::new(), music })
+        let space = open_archive(game, "SPWAV.LIB")?;
+        let (noises, known) = (Vec::new(), HashMap::new());
+        Ok(Self { stream, archive, effects, noises, space, known, music })
     }
 
     pub fn toggle_music(&mut self) {
@@ -111,6 +122,21 @@ impl Speaker {
             self.stream.mixer().add(sound.amplify(volume));
         }
         Ok(())
+    }
+
+    pub fn play_in_space(&mut self, name: &'static str, volume: f32) -> Result<()> {
+        if !self.known.contains_key(name) {
+            self.known.insert(name, wave(&self.space, name)?);
+        }
+        let data = Arc::clone(&self.known[name]);
+        let sound = Decoder::new(Cursor::new(data)).with_context(|| name)?;
+        self.stream.mixer().add(sound.amplify(volume));
+        Ok(())
+    }
+
+    /// Stops the noises of a level.
+    pub fn leave(&mut self) {
+        self.noises.clear();
     }
 
     /// Starts the noises of a level, which never end.

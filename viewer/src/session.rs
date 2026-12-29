@@ -5,18 +5,20 @@ use crate::assets::Assets;
 use crate::game::{Game, Noise, Orders};
 use crate::library::Library;
 use crate::passage::Passage;
-use crate::render::{Camera, Frame, Part, Point};
+use crate::render::{Camera, Frame, Part, Point, dot, subtract};
 use crate::save::Save;
 use crate::scene::{Scene, Threshold};
 use crate::walk::{EYE_HEIGHT, Walker};
 use anyhow::{Context, Result, ensure};
 use parkan_formats::world::{Link, World};
+use parkan_space::visit::Stay;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Units per second.
 const SPEED: f32 = 450.0;
 const FAST: f32 = 2.0;
+const SHIP_REACH: f32 = 500.0;
 
 pub struct Session {
     pub library: Library,
@@ -33,6 +35,9 @@ pub struct Session {
     station: Option<Station>,
     /// The level or station a new game starts in.
     first: String,
+    /// Whether weapons are those of an earlier visit in the space game.
+    has_visited: bool,
+    entrance: Point,
     /// Seconds played.
     time: f32,
     /// Whether the level is new since `take_arrival`.
@@ -81,10 +86,17 @@ fn key(zone: usize, level: &str) -> String {
     format!("{zone} {level}")
 }
 
+/// Without a clock every game is the same, which does no harm.
+pub fn seed() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
+}
+
+fn size(station: Option<&Station>) -> usize {
+    station.map_or(1, |station| station.world.zones.len())
+}
+
 fn new_game(station: Option<&Station>) -> Game {
-    // Without a clock every game is the same, which does no harm.
-    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    Game::new(time.as_nanos() as u64, station.map_or(1, |station| station.world.zones.len()))
+    Game::new(seed(), size(station))
 }
 
 fn position(names: &[String], name: &str) -> Result<usize> {
@@ -111,6 +123,8 @@ impl Session {
             level,
             station,
             first: first.to_owned(),
+            has_visited: false,
+            entrance: camera.position,
             time: 0.0,
             arrived: true,
         };
@@ -163,6 +177,42 @@ impl Session {
         self.start(&self.names[level].clone())
     }
 
+    /// Comes into a place of the space game.
+    pub fn visit(&mut self, stay: &Stay, relation: i32) -> Result<()> {
+        let (level, station) = find(&self.library, &self.names, &stay.world)?;
+        self.station = station;
+        let player = self.has_visited.then(|| self.game.player.clone());
+        self.game = Game::visit(seed(), size(self.station.as_ref()), stay, relation, player);
+        self.has_visited = true;
+        self.open_level(level)?;
+        self.entrance = self.camera.position;
+        Ok(())
+    }
+
+    /// Whether the player is where the visit began, and the ship waits.
+    pub fn is_at_ship(&self) -> bool {
+        let away = subtract(self.camera.position, self.entrance);
+        self.station.as_ref().is_none_or(|station| station.zone == 0)
+            && dot(away, away) < SHIP_REACH * SHIP_REACH
+    }
+
+    /// Puts the player where the visit began.
+    #[cfg(test)]
+    pub fn return_to_ship(&mut self) -> Result<()> {
+        let station = self.station.as_mut().context("no station")?;
+        station.zone = 0;
+        let level = position(&self.names, &station.world.zones[0].level)?;
+        self.open_level(level)?;
+        self.game.remove_robots();
+        self.camera.position = self.entrance;
+        Ok(())
+    }
+
+    /// The next visit starts with new weapons.
+    pub fn forget_visits(&mut self) {
+        self.has_visited = false;
+    }
+
     pub fn restart(&mut self) -> Result<()> {
         self.start(&self.first.clone())
     }
@@ -193,17 +243,16 @@ impl Session {
         Ok(())
     }
 
-    pub fn save(&self, folder: &Path) -> Result<()> {
+    /// All that is needed to go on from here, apart from the space game.
+    pub fn snapshot(&self) -> Save {
         let station = self.station.as_ref().map(|station| (station.name.clone(), station.zone));
         let place = (self.camera, self.walker.clone());
         let movers = self.scene.movers.iter().map(|mover| mover.open).collect();
         let level = self.level_name().to_owned();
-        Save::new(station, level, place, movers, self.game.clone()).write(folder)
+        Save::new(station, level, place, movers, self.game.clone(), self.entrance)
     }
 
-    /// Returns whether there was a saved game.
-    pub fn restore(&mut self, folder: &Path) -> Result<bool> {
-        let Some(save) = Save::read(folder)? else { return Ok(false) };
+    pub fn load(&mut self, save: Save) -> Result<()> {
         let level = position(&self.names, &save.level)?;
         let station = match save.station {
             Some((name, zone)) => Some(self.saved_station(name, zone, &save.level)?),
@@ -212,10 +261,12 @@ impl Session {
         (self.station, self.game) = (station, save.game);
         self.open_level(level)?;
         (self.camera, self.walker) = (save.camera, save.walker);
+        self.entrance = save.entrance.unwrap_or(self.camera.position);
+        self.has_visited = save.voyage.is_some();
         for (mover, open) in self.scene.movers.iter_mut().zip(save.movers) {
             mover.open = open.clamp(0.0, 1.0);
         }
-        Ok(true)
+        Ok(())
     }
 
     fn saved_station(&self, name: String, zone: usize, level: &str) -> Result<Station> {

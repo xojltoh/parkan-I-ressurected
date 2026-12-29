@@ -1,11 +1,13 @@
 # Parkan resurrected
 
 *Parkan: The Imperial Chronicles* (GOG 2.0.0.6) as native programs in Rust.
-Wine is not an option. Three crates:
+Wine is not an option. Four crates:
 
-- `formats`: readers for the game's data files, for the native engine to come,
+- `formats`: readers for the game's data files, for the native engine,
   and the inspection tool `parkan-data`. See `docs/formats.md`, `docs/roadmap.md`.
-- `viewer`: the indoor game, with a software renderer; `--shot` saves a
+- `space`: the rules of the space game, without files, pictures or a window.
+  See `docs/space.md`.
+- `viewer`: the game, with a software renderer; `--shot` saves a
   picture of a level, for checking changes without a window.
 - `launcher`: keeps several locales in one game folder; starts the original
   game on Windows only.
@@ -26,6 +28,8 @@ also run the tests that need an original installation:
 
 - `window.rs` window, keys, sound; `session.rs` the game being played, without
   a window; `save.rs` the file
+- `voyage.rs` the space game: keys, computers, going aboard and back;
+  `starchart.rs` the star map; `sky.rs`, `cockpit.rs` what is seen in space
 - `library.rs` archives and loading levels; `scene.rs` a level ready to draw;
   `light.rs` light on walls and floors; `render.rs` drawing
 - `passage.rs` the level behind an open gate, seen and shot into from here
@@ -34,6 +38,16 @@ also run the tests that need an original installation:
 - `assets.rs` pictures and models of what moves; `hud.rs`, `sound.rs`
 
 `original.rs` plays all levels of a real installation without a window.
+
+## Code map (`space/src`)
+
+- `campaign.rs` the whole game: time in colonies, jumps, saves
+- `flight.rs` ships, shots, bodies of one system; `pilot.rs` what other ships
+  do; `player.rs` the player's ship; `class.rs` kinds of ships
+- `galaxy.rs` makes up the map of a new game; `economy.rs` colonies
+- `contact.rs` talking to ships; `mission.rs`; `story.rs`; `script.rs` meetings
+- `visit.rs` what is aboard, trade, and consequences
+- `tests.rs` flights, `journey.rs` whole games
 
 ## Code map (`launcher/src`)
 

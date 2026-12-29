@@ -7,7 +7,9 @@ use crate::robot::{self, KINDS, Robot, SMALLEST};
 use crate::scene::{Gate, Scene, Sprite};
 use crate::walk::{EYE_HEIGHT, obstacle};
 use parkan_formats::image::Palette;
+use parkan_space::names::ITEM_LIST;
 use parkan_space::random::Random;
+use parkan_space::visit::{Deeds, Stay};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -41,6 +43,13 @@ const START_MOOD: i32 = -10;
 const REVENGE: i32 = -2;
 const MAX_ROBOTS: usize = 6;
 const MAX_ITEMS: usize = 8;
+/// Things for the player himself in each level of a place with guards.
+const SUPPLIES: usize = 2;
+/// Fuel is spread over so many cans at most.
+const CANS: u32 = 6;
+const FRIENDLY: i32 = 100;
+/// Below this mood robots may attack.
+const HOSTILE: i32 = -5;
 
 // Items, by the numbers the game gives them.
 const FUEL: usize = 8;
@@ -119,6 +128,19 @@ pub enum Tone {
     /// No robots are left in the level.
     Cleared,
     Dead,
+    /// Flying through a system of a sector.
+    Space(u8),
+}
+
+/// Who and what of a place is in the levels nobody has seen yet.
+#[derive(Clone, Deserialize, Serialize)]
+struct Crew {
+    robots: u32,
+    /// Items and how many of each lie together.
+    finds: Vec<(usize, u32)>,
+    levels: usize,
+    /// How many robots were there at first.
+    all: u32,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -143,6 +165,9 @@ pub struct Game {
     random: Random,
     /// What robots think of the player: below 0, they are hostile.
     mood: i32,
+    /// Without it, levels are filled as they allow.
+    #[serde(default)]
+    crew: Option<Crew>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -171,6 +196,9 @@ struct Population {
 struct Item {
     kind: usize,
     position: Point,
+    /// How many of something to take along; others are used at once.
+    #[serde(default)]
+    cargo: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -265,7 +293,54 @@ impl Game {
             fight: 0.0,
             random: Random::new(seed),
             mood: START_MOOD,
+            crew: None,
         }
+    }
+
+    /// A visit to a place of the space game, with what the player has on.
+    pub fn visit(
+        seed: u64,
+        size: usize,
+        stay: &Stay,
+        relation: i32,
+        player: Option<Player>,
+    ) -> Self {
+        let mut game = Self::new(seed, size);
+        let mut finds = Vec::new();
+        for &(item, count) in &stay.finds {
+            // Some cans of fuel, and others one by one.
+            let parts = if item == FUEL { count.min(CANS) } else { count };
+            finds.extend((0..parts).map(|i| (item, count / parts + u32::from(i < count % parts))));
+        }
+        for i in (1..finds.len()).rev() {
+            finds.swap(i, game.random.below(i + 1));
+        }
+        game.crew = Some(Crew { robots: stay.robots, finds, levels: size, all: stay.robots });
+        game.mood = if stay.own { FRIENDLY } else { relation.clamp(-FRIENDLY, FRIENDLY) };
+        if let Some(player) = player {
+            let (health, cargo) = (MAX_HEALTH, BTreeMap::new());
+            game.player = Player { health, cargo, pain: 0.0, ..player };
+        }
+        game
+    }
+
+    /// What happened since the visit began.
+    pub fn deeds(&self) -> Deeds {
+        let hidden = self.crew.as_ref().map_or(0, |crew| crew.robots);
+        let all = self.crew.as_ref().map_or(0, |crew| crew.all);
+        let left = self.levels.values().flat_map(working).count();
+        let left = hidden + u32::try_from(left).unwrap_or(u32::MAX);
+        Deeds {
+            broken: all.saturating_sub(left),
+            cleared: left == 0,
+            relation: self.mood,
+            taken: self.player.cargo.iter().map(|(&item, &count)| (item, count)).collect(),
+        }
+    }
+
+    /// Whether robots here would shoot.
+    pub fn is_guarded(&self) -> bool {
+        self.mood < HOSTILE && self.robots_left() > 0
     }
 
     /// Whether nothing in a saved game is impossible.
@@ -274,9 +349,11 @@ impl Game {
             level.robots.iter().all(Robot::is_valid)
                 && level.items.iter().all(|item| item.kind < ITEM_KINDS)
         };
+        let known = |crew: &Crew| crew.finds.iter().all(|&(item, _)| item < ITEM_KINDS);
         self.player.weapon < WEAPONS.len()
             && self.random.is_valid()
             && self.levels.values().all(level)
+            && self.crew.as_ref().is_none_or(known)
     }
 
     /// Comes into a level, which is as it was left. Levels are told apart by
@@ -318,7 +395,10 @@ impl Game {
         palette: &Palette,
     ) -> anyhow::Result<()> {
         if !self.levels.contains_key(level) {
-            let population = Population::new(scene, player, &mut self.random);
+            let population = match &mut self.crew {
+                Some(crew) => Population::of(crew, scene, player, &mut self.random),
+                None => Population::new(scene, player, &mut self.random),
+            };
             self.levels.insert(level.to_owned(), population);
         }
         for robot in &self.levels[level].robots {
@@ -507,7 +587,7 @@ impl Game {
             let gone = robot.is_gone();
             if gone && random.below(5) == 0 {
                 let kind = FOUND[random.below(FOUND.len())];
-                items.push(Item { kind, position: robot.body().feet });
+                items.push(Item { kind, position: robot.body().feet, cargo: None });
             }
             !gone
         });
@@ -622,16 +702,20 @@ impl Game {
             let near = found.is_none()
                 && away[0].hypot(away[1]) < REACH
                 && away[2].abs() < EYE_HEIGHT
-                && player.take(item.kind);
+                && player.take(item.kind, item.cargo);
             if near {
-                found = Some(item.kind);
+                found = Some((item.kind, item.cargo));
             }
             !near
         });
-        if let Some(kind) = found {
-            let sound = if kind == REPAIR { HEALED } else { PICK_UP };
+        if let Some((kind, cargo)) = found {
+            let healed = kind == REPAIR && cargo.is_none();
+            let sound = if healed { HEALED } else { PICK_UP };
             self.noises.push(Noise { sound, place: None });
-            self.say(item_name(kind));
+            match cargo {
+                Some(count) => self.say(format!("{} {count}", ITEM_LIST[kind].name)),
+                None => self.say(item_name(kind)),
+            }
         }
     }
 
@@ -702,8 +786,13 @@ impl Player {
         self.ammo[0] = (self.ammo[0] + whole).min(WEAPONS[0].capacity);
     }
 
-    /// Whether there is a use for an item, which is then used up.
-    fn take(&mut self, kind: usize) -> bool {
+    /// Whether there is a use for an item, which is then used up, or it is
+    /// taken along.
+    fn take(&mut self, kind: usize, cargo: Option<u32>) -> bool {
+        if let Some(count) = cargo {
+            *self.cargo.entry(kind).or_default() += count;
+            return true;
+        }
         match kind {
             REPAIR if self.health < MAX_HEALTH => self.health = (self.health + 50).min(MAX_HEALTH),
             FUEL | LASER if self.ammo[0] < WEAPONS[0].capacity => {
@@ -728,37 +817,82 @@ impl Player {
     }
 }
 
+/// Some of the places in a level, not too near to a player, and a random
+/// number for each.
+fn choose(places: &[Point], count: usize, player: Point, random: &mut Random) -> Vec<(Point, u64)> {
+    let mut places = places.to_vec();
+    let mut chosen = Vec::new();
+    while chosen.len() < count && !places.is_empty() {
+        let place = places.swap_remove(random.below(places.len()));
+        let away = subtract(place, player);
+        if dot(away, away) > CLEARANCE * CLEARANCE {
+            chosen.push((place, random.number()));
+        }
+    }
+    chosen
+}
+
+fn pick(random: u64, count: usize) -> usize {
+    (random % count.max(1) as u64) as usize
+}
+
+fn robot(scene: &Scene, (place, random): (Point, u64)) -> Robot {
+    let yaw = pick(random >> 8, 8) as f32 * std::f32::consts::FRAC_PI_4;
+    let fitting: Vec<_> = (0..KINDS.len()).filter(|&kind| KINDS[kind].fits(scene, place)).collect();
+    let kind = fitting.get(pick(random, fitting.len()));
+    Robot::new(kind.copied().unwrap_or(SMALLEST), place, yaw)
+}
+
+fn supply((position, random): (Point, u64)) -> Item {
+    Item { kind: FOUND[pick(random, FOUND.len())], position, cargo: None }
+}
+
 impl Population {
-    /// The original decides in the space game who is on board. Here about
-    /// half of the places the level has for robots and items are used.
+    /// About half of the places the level has for robots and items are used.
     fn new(scene: &Scene, player: Point, random: &mut Random) -> Self {
-        let mut choose = |places: &[Point], most: usize| {
-            let mut places = places.to_vec();
-            let count = places.len().div_ceil(2).min(most);
-            let mut chosen = Vec::new();
-            while chosen.len() < count && !places.is_empty() {
-                let place = places.swap_remove(random.below(places.len()));
-                let away = subtract(place, player);
-                if dot(away, away) > CLEARANCE * CLEARANCE {
-                    chosen.push((place, random.number()));
-                }
-            }
-            chosen
+        let mut some = |places: &[Point], most: usize| {
+            choose(places, places.len().div_ceil(2).min(most), player, random)
         };
-        let robots = choose(&scene.places.robots, MAX_ROBOTS);
-        let items = choose(&scene.places.items, MAX_ITEMS);
-        let pick = |random: u64, count: usize| (random % count as u64) as usize;
-        let robots = robots.into_iter().map(|(place, random)| {
-            let yaw = pick(random >> 8, 8) as f32 * std::f32::consts::FRAC_PI_4;
-            let fitting: Vec<_> =
-                (0..KINDS.len()).filter(|&kind| KINDS[kind].fits(scene, place)).collect();
-            let kind = fitting.get(pick(random, fitting.len().max(1)));
-            Robot::new(kind.copied().unwrap_or(SMALLEST), place, yaw)
-        });
-        let items = items
-            .into_iter()
-            .map(|(position, random)| Item { kind: FOUND[pick(random, FOUND.len())], position });
-        Self { robots: robots.collect(), items: items.collect(), broken_lamps: Vec::new() }
+        let robots = some(&scene.places.robots, MAX_ROBOTS);
+        let items = some(&scene.places.items, MAX_ITEMS);
+        Self {
+            robots: robots.into_iter().map(|place| robot(scene, place)).collect(),
+            items: items.into_iter().map(supply).collect(),
+            broken_lamps: Vec::new(),
+        }
+    }
+
+    /// The share of one level of all that is in a place.
+    fn of(crew: &mut Crew, scene: &Scene, player: Point, random: &mut Random) -> Self {
+        let levels = crew.levels.max(1);
+        crew.levels = levels - 1;
+        let count = (crew.robots as usize).div_ceil(levels);
+        let robots = choose(&scene.places.robots, count, player, random);
+        crew.robots -= robots.len() as u32;
+        let supplies = if robots.is_empty() { 0 } else { SUPPLIES };
+        let items = choose(&scene.places.items, supplies, player, random);
+        let mut items: Vec<_> = items.into_iter().map(supply).collect();
+
+        let finds = crew.finds.split_off(crew.finds.len() - crew.finds.len().div_ceil(levels));
+        // Nothing may get lost where there is little room.
+        let any = [&scene.places.items[..], &scene.places.robots, &[player]];
+        let places = any.into_iter().find(|places| !places.is_empty()).unwrap_or(&[]);
+        let start = random.below(places.len().max(1));
+        for (i, (kind, count)) in finds.into_iter().enumerate() {
+            let [x, y, z] = places[(start + i) % places.len()];
+            let aside = (i / places.len()) as f32 * 30.0;
+            items.push(Item { kind, position: [x + aside, y, z], cargo: Some(count) });
+        }
+        if crew.levels == 0 {
+            // There was no room for more.
+            crew.all -= crew.robots;
+            crew.robots = 0;
+        }
+        Self {
+            robots: robots.into_iter().map(|place| robot(scene, place)).collect(),
+            items,
+            broken_lamps: Vec::new(),
+        }
     }
 }
 
@@ -919,6 +1053,41 @@ mod tests {
     }
 
     #[test]
+    fn nothing_of_a_place_gets_lost() {
+        let mut scene = scene(false);
+        scene.places.robots = vec![[900.0, 0.0, 0.0], [900.0, 200.0, 0.0]];
+        scene.places.items = vec![[800.0, 0.0, 0.0]];
+        let finds = vec![(13, 1), (24, 1), (FUEL, 100), (7, 1), (15, 1)];
+        let mut crew = Crew { robots: 5, finds: finds.clone(), levels: 3, all: 5 };
+        let mut random = Random::new(4);
+        let levels: Vec<_> =
+            (0..3).map(|_| Population::of(&mut crew, &scene, [0.0; 3], &mut random)).collect();
+        // Two in each of the first levels, and one more.
+        assert_eq!(levels.iter().map(|level| level.robots.len()).sum::<usize>(), 5);
+        let items = levels.iter().flat_map(|level| &level.items);
+        let mut found: Vec<_> = items.filter_map(|item| Some((item.kind, item.cargo?))).collect();
+        found.sort_unstable();
+        let mut finds = finds;
+        finds.sort_unstable();
+        assert_eq!(found, finds);
+    }
+
+    #[test]
+    fn robots_without_room_are_not_missed() {
+        let mut scene = scene(false);
+        scene.places.robots = vec![[900.0, 0.0, 0.0]];
+        let crew = Crew { robots: 5, finds: Vec::new(), levels: 1, all: 5 };
+        let mut game = Game::new(5, 1);
+        game.crew = Some(crew);
+        let crew = game.crew.as_mut().unwrap();
+        let population = Population::of(crew, &scene, [0.0; 3], &mut game.random);
+        game.levels.insert(String::new(), population);
+        assert_eq!((game.deeds().broken, game.deeds().cleared), (0, false));
+        game.population("").robots.clear();
+        assert_eq!((game.deeds().broken, game.deeds().cleared), (1, true));
+    }
+
+    #[test]
     fn shots_put_out_lamps() {
         let mut scene = scene(false);
         let sprite = Sprite {
@@ -987,8 +1156,8 @@ mod tests {
 
     #[test]
     fn items_are_taken_when_they_help() {
-        let item = |kind| Item { kind, position: [30.0, 0.0, 0.0] };
-        let far = Item { kind: FIRST_AMMO, position: [500.0, 0.0, 0.0] };
+        let item = |kind| Item { kind, position: [30.0, 0.0, 0.0], cargo: None };
+        let far = Item { kind: FIRST_AMMO, position: [500.0, 0.0, 0.0], cargo: None };
         let mut game = game(Vec::new(), vec![item(REPAIR), item(27), item(6), far]);
         play(&mut game, &scene(false), Orders::default(), 1.0);
         assert_eq!(game.player.ammo[2], WEAPONS[2].capacity);

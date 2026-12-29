@@ -2,7 +2,8 @@
 //! be shared or read-only.
 
 use crate::game::Game;
-use crate::render::Camera;
+use crate::render::{Camera, Point};
+use crate::voyage::State;
 use crate::walk::Walker;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,12 @@ pub struct Save {
     /// How far doors are open and lifts down.
     pub movers: Vec<f32>,
     pub game: Game,
+    /// Where the visit began.
+    #[serde(default)]
+    pub entrance: Option<Point>,
+    /// The space game, if it is played.
+    #[serde(default)]
+    pub voyage: Option<State>,
 }
 
 impl Save {
@@ -33,8 +40,11 @@ impl Save {
         (camera, walker): (Camera, Option<Walker>),
         movers: Vec<f32>,
         game: Game,
+        entrance: Point,
     ) -> Self {
-        Self { version: VERSION, station, level, camera, walker, movers, game }
+        let entrance = Some(entrance);
+        let version = VERSION;
+        Self { version, station, level, camera, walker, movers, game, entrance, voyage: None }
     }
 
     /// Nothing if no game was saved.
@@ -47,7 +57,8 @@ impl Save {
         };
         let save: Self = serde_json::from_slice(&text).with_context(name)?;
         ensure!(save.version == VERSION, "{} is from another version", name());
-        ensure!(save.game.is_valid(), "{} is damaged", name());
+        let valid = save.game.is_valid() && save.voyage.as_ref().is_none_or(State::is_valid);
+        ensure!(valid, "{} is damaged", name());
         Ok(Some(save))
     }
 
@@ -84,7 +95,7 @@ mod tests {
         let camera = Camera { position: [1.0, 2.0, 3.0], yaw: 0.5, pitch: 0.0 };
         let place = (camera, Some(Walker::new(&camera)));
         let station = Some(("LAB1".to_owned(), 4));
-        Save::new(station, level.to_owned(), place, vec![0.0, 0.25], Game::new(7, 1))
+        Save::new(station, level.to_owned(), place, vec![0.0, 0.25], Game::new(7, 1), [0.0; 3])
     }
 
     #[test]

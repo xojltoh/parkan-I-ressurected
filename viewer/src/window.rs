@@ -3,9 +3,10 @@
 use crate::game::{Noise, WEAPONS};
 use crate::hud::Hud;
 use crate::render::Frame;
-use crate::save;
+use crate::save::{self, Save};
 use crate::session::{Controls, Session};
 use crate::sound::Speaker;
+use crate::voyage::{self, Voyage};
 use anyhow::{Result, anyhow};
 use std::collections::HashSet;
 use std::num::NonZeroU32;
@@ -51,6 +52,8 @@ struct Options {
 
 struct App {
     session: Session,
+    /// The space game, unless only a level is played.
+    voyage: Option<Voyage>,
     hud: Hud,
     /// Nothing if the computer has no sound.
     speaker: Option<Speaker>,
@@ -65,14 +68,19 @@ struct App {
 }
 
 pub fn run(folder: &Path, level: Option<&str>) -> Result<()> {
-    // The first station of the game.
+    // Any station will do until the ship lands on another one.
     let session = Session::open(folder, level.unwrap_or("LAB1"))?;
+    let voyage = match level {
+        None => Some(Voyage::open(folder, &session)?),
+        Some(_) => None,
+    };
     let speaker = Speaker::open(folder, &session.assets.script)
         .inspect_err(|error| eprintln!("playing without sound: {error:#}"))
         .ok();
     let mut app = App {
         hud: Hud::open(folder, &session.library)?,
         session,
+        voyage,
         speaker,
         paused: false,
         options: Options { helmet: true, bright: false },
@@ -115,14 +123,60 @@ impl App {
     }
 
     /// Tells the player how it went; a failure is no reason to stop.
-    fn report(&mut self, result: Result<&str>) {
+    fn report(&mut self, result: Result<&'static str>) {
         match result {
-            Ok(text) => self.session.game.say(text),
+            Ok(text) => self.say(text),
             Err(error) => {
                 eprintln!("{error:#}");
-                self.session.game.say("THAT DID NOT WORK");
+                self.say("THAT DID NOT WORK");
             }
         }
+    }
+
+    fn say(&mut self, text: &str) {
+        match self.voyage.as_mut().filter(|voyage| voyage.is_in_space()) {
+            Some(voyage) => voyage.say(text),
+            None => self.session.game.say(text),
+        }
+    }
+
+    fn is_in_space(&self) -> bool {
+        self.voyage.as_ref().is_some_and(Voyage::is_in_space)
+    }
+
+    /// Whether the player is dead, in space or aboard.
+    fn is_over(&self) -> bool {
+        match self.voyage.as_ref().filter(|voyage| voyage.is_in_space()) {
+            Some(voyage) => voyage.is_over(),
+            None => self.session.game.is_over(),
+        }
+    }
+
+    fn restart(&mut self) -> Result<()> {
+        match &mut self.voyage {
+            Some(voyage) => voyage.restart(&mut self.session),
+            None => self.session.restart(),
+        }
+    }
+
+    fn save(&self) -> Result<()> {
+        let mut save = self.session.snapshot();
+        save.voyage = self.voyage.as_ref().map(|voyage| voyage.state.clone());
+        save.write(&save::folder()?)
+    }
+
+    /// Returns what to tell the player.
+    fn load(&mut self) -> Result<&'static str> {
+        let Some(save) = Save::read(&save::folder()?)? else { return Ok("NO SAVED GAME") };
+        match (&mut self.voyage, &save.voyage) {
+            (Some(voyage), Some(state)) => voyage.load(state.clone())?,
+            (None, None) => {}
+            (Some(_), None) => return Ok("THE SAVED GAME IS OF ONE LEVEL ONLY"),
+            (None, Some(_)) => return Ok("THE SAVED GAME IS OF THE WHOLE GAME"),
+        }
+        self.session.load(save)?;
+        self.pause(false);
+        Ok("LOADED")
     }
 
     fn pause(&mut self, paused: bool) {
@@ -150,9 +204,13 @@ impl App {
         let seconds = self.last.elapsed().as_secs_f32().min(0.1);
         self.last = Instant::now();
         if !self.paused {
-            self.session.advance(self.controls(), seconds)?;
+            self.advance_games(seconds)?;
         }
-        if self.session.take_arrival() {
+        let arrived = self.session.take_arrival();
+        if self.is_in_space() {
+            return self.sound_in_space(seconds);
+        }
+        if arrived {
             self.announce_level()?;
         }
         let noises = std::mem::take(&mut self.session.game.noises);
@@ -162,6 +220,32 @@ impl App {
             speaker.listen(camera);
             for Noise { sound, place } in noises {
                 speaker.play(sound, place, camera)?;
+            }
+            for (name, volume) in self.voyage.iter_mut().flat_map(|v| v.sounds.drain(..)) {
+                speaker.play_in_space(name, volume)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn advance_games(&mut self, seconds: f32) -> Result<()> {
+        if let Some(voyage) = &mut self.voyage {
+            voyage.advance(&mut self.session, &self.keys, seconds)?;
+            if voyage.has_page() || voyage.is_in_space() {
+                return Ok(());
+            }
+        }
+        self.session.advance(self.controls(), seconds)
+    }
+
+    fn sound_in_space(&mut self, seconds: f32) -> Result<()> {
+        let Some(voyage) = &mut self.voyage else { return Ok(()) };
+        let sounds = std::mem::take(&mut voyage.sounds);
+        if let Some(speaker) = &mut self.speaker {
+            speaker.leave();
+            speaker.play_music(voyage.tone(), seconds)?;
+            for (name, volume) in sounds {
+                speaker.play_in_space(name, volume)?;
             }
         }
         Ok(())
@@ -193,10 +277,19 @@ impl App {
             self.frame = Frame::new(w, h);
         }
         let light = f32::from(u8::from(self.options.bright));
-        self.session.draw(&mut self.frame, light);
-        self.hud.draw(&mut self.frame, &self.session.game, self.options.helmet);
+        let voyage = self.voyage.as_ref();
+        if let Some(voyage) = voyage.filter(|voyage| voyage.is_in_space()) {
+            voyage.draw_space(&mut self.frame);
+        } else {
+            self.session.draw(&mut self.frame, light);
+            self.hud.draw(&mut self.frame, &self.session.game, self.options.helmet);
+        }
+        if let Some(voyage) = voyage {
+            voyage.draw_page(&mut self.frame, &self.session);
+        }
         if self.paused {
-            self.hud.page(&mut self.frame, "PARKAN", &HELP);
+            let help = if voyage.is_some() { &voyage::HELP[..] } else { &HELP[..] };
+            self.hud.page(&mut self.frame, "PARKAN", help);
         }
 
         surface.resize(width, height).map_err(|e| anyhow!("{e}"))?;
@@ -214,26 +307,36 @@ impl App {
     }
 
     fn press(&mut self, key: KeyCode) -> Result<()> {
+        if !self.paused
+            && let Some(voyage) = &mut self.voyage
+            && voyage.press(&mut self.session, key)?
+        {
+            return Ok(());
+        }
         match key {
             KeyCode::Escape => self.pause(!self.paused),
-            KeyCode::Enter if self.paused || self.session.game.is_over() => {
+            KeyCode::Enter if self.paused || self.is_over() => {
                 self.pause(false);
-                return self.session.restart();
+                return self.restart();
             }
             KeyCode::F9 => {
-                let result = save::folder().and_then(|folder| self.session.restore(&folder));
-                if matches!(result, Ok(true)) {
-                    self.pause(false);
-                }
-                self.report(result.map(|found| if found { "LOADED" } else { "NO SAVED GAME" }));
+                let result = self.load();
+                self.report(result);
             }
             _ if self.paused => {}
-            KeyCode::F5 if !self.session.game.is_over() => {
-                let result = save::folder().and_then(|folder| self.session.save(&folder));
+            KeyCode::F5 if !self.is_over() => {
+                let result = self.save();
                 self.report(result.map(|()| "SAVED"));
             }
-            KeyCode::PageDown => return self.session.change_level(false),
-            KeyCode::PageUp => return self.session.change_level(true),
+            KeyCode::KeyK | KeyCode::KeyM => {
+                if let Some(speaker) = &mut self.speaker {
+                    speaker.toggle_music();
+                }
+            }
+            // The rest is for the indoor game.
+            _ if self.is_in_space() => {}
+            KeyCode::PageDown if self.voyage.is_none() => return self.session.change_level(false),
+            KeyCode::PageUp if self.voyage.is_none() => return self.session.change_level(true),
             KeyCode::Digit1 => self.session.game.choose_weapon(0),
             KeyCode::Digit2 => self.session.game.choose_weapon(1),
             KeyCode::Digit3 => self.session.game.choose_weapon(2),
@@ -241,11 +344,6 @@ impl App {
             KeyCode::KeyF => self.session.toggle_flying(),
             KeyCode::KeyH => self.options.helmet = !self.options.helmet,
             KeyCode::KeyL => self.options.bright = !self.options.bright,
-            KeyCode::KeyM => {
-                if let Some(speaker) = &mut self.speaker {
-                    speaker.toggle_music();
-                }
-            }
             _ => {}
         }
         Ok(())
@@ -323,7 +421,11 @@ impl ApplicationHandler for App {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && !self.paused
         {
-            self.session.turn(-x as f32 * SENSITIVITY, -y as f32 * SENSITIVITY);
+            match self.voyage.as_mut().filter(|voyage| voyage.is_in_space() || voyage.has_page()) {
+                Some(voyage) if voyage.has_page() => {}
+                Some(voyage) => voyage.turn(x, y),
+                None => self.session.turn(-x as f32 * SENSITIVITY, -y as f32 * SENSITIVITY),
+            }
         }
     }
 }

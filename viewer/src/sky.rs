@@ -186,7 +186,9 @@ impl Sky {
         self.flashes.retain(|flash| now < flash.start + flash.length as u64);
         for event in &flight.events {
             let (place, size, first, length) = match *event {
-                Event::Explosion(place, size, _) => (place, size, self.explosion, EXPLOSION),
+                Event::Explosion(place, size, _) | Event::Flash(place, size) => {
+                    (place, size, self.explosion, EXPLOSION)
+                }
                 Event::Spark(place) => (place, 12.0, self.spark, SPARK),
                 _ => continue,
             };
