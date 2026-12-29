@@ -202,6 +202,11 @@ impl Library {
     }
 }
 
+/// Whether the game speaks Russian; it has the manual of its language only.
+pub fn is_russian(game: &Path) -> Result<bool> {
+    Ok(find_file(game, "PARKANR.HLP")?.is_some())
+}
+
 /// The entries of an animated texture: `X.A4` is the last of four.
 fn frames(name: &str) -> Vec<String> {
     let last = name.rsplit_once('.').and_then(|(stem, end)| {

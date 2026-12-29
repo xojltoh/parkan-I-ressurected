@@ -166,6 +166,12 @@ impl Session {
         &self.names[self.level]
     }
 
+    /// Lights that blink are the same in all pictures from then on.
+    #[cfg(test)]
+    pub fn stop_blinking(&mut self) {
+        self.time = 0.0;
+    }
+
     /// Whether another level was entered since the last call.
     pub fn take_arrival(&mut self) -> bool {
         std::mem::take(&mut self.arrived)

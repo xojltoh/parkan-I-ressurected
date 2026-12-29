@@ -167,11 +167,13 @@ fn look_through(session: &mut Session, gate: usize, name: &str) -> Result<[f32; 
         let gate = session.scene.gate(gate).context("no gate")?;
         let near = gate.ahead(session.camera.position) < 5.0;
         if near {
+            session.stop_blinking();
             views(session, &mut frames[..2]);
         }
         let step = if near { STEP / 60.0 } else { STEP / 4.0 };
         session.advance(Controls { ahead: 1.0, ..Controls::default() }, step)?;
         if session.take_arrival() {
+            session.stop_blinking();
             views(session, &mut frames[2..]);
             let [a, b, c, d] = &frames;
             if let Some(folder) = env::var_os("PICTURES").filter(|_| difference(a, c) > 3.0) {
@@ -520,6 +522,30 @@ fn keys_are_enough_to_land_and_fly_on() -> Result<()> {
         voyage.draw_space(&mut frame);
     }
     println!("space: {:?} a picture", start.elapsed() / 100);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_menu_is_drawn() -> Result<()> {
+    use crate::menu::{Choice, Menu};
+
+    let mut menu = Menu::open(&PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?))?;
+    menu.titles = (0..10).map(|i| format!("ALIOTH {i}, 01.02.97")).collect();
+    let mut frame = Frame::new(640, 480);
+    menu.draw(&mut frame);
+    picture("menu", &frame)?;
+    menu.point([320, 165]);
+    ensure!(menu.click([320, 165]) == Some(Choice::ShowSlots));
+    menu.press(KeyCode::ArrowDown);
+    menu.draw(&mut frame);
+    picture("slots", &frame)?;
+    menu.point([320, 270]);
+    ensure!(menu.click([320, 270]) == Some(Choice::Save(9)));
+    ensure!(menu.press(KeyCode::Escape).is_none());
+    ensure!(menu.press(KeyCode::Escape) == Some(Choice::Continue));
+    ensure!(menu.press(KeyCode::ArrowUp).is_none());
+    ensure!(menu.press(KeyCode::Enter) == Some(Choice::Quit));
     Ok(())
 }
 

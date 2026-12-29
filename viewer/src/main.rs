@@ -10,6 +10,7 @@ mod game;
 mod hud;
 mod library;
 mod light;
+mod menu;
 mod movers;
 #[cfg(test)]
 mod original;

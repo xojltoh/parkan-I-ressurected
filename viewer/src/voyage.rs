@@ -60,7 +60,7 @@ pub const INTRODUCTION: [&str; 5] =
 const THE_END: &str = "THE SHIELD OF ARGUS IS DOWN. THE FLEET OF THE EMPIRE ENTERS THE LENTIS SYSTEM, \
     AND COLONEL HIDER IS ARRESTED. THE ROBOTS ARE FREE OF HEGEMOUNT. WELL DONE, PILOT OF PARKAN!";
 
-pub const HELP: [&str; 17] = [
+pub const HELP: [&str; 16] = [
     "ARROWS, MOUSE: TURN     PAGE UP, HOME: ROLL",
     "+ -: SPEED     X, *: BOOST     SPACE: FIRE",
     "ENTER: MISSILE     W: OTHER MISSILE     SHIFT: MINE",
@@ -76,8 +76,7 @@ pub const HELP: [&str; 17] = [
     "ON FOOT: W A S D, MOUSE, SPACE, SHIFT, 1 2 3 4",
     "E: COMPUTER, OR BACK TO THE SHIP WHERE YOU CAME IN",
     "",
-    "ESC: CONTINUE     ENTER: START AGAIN     Q: QUIT",
-    "LEFT, RIGHT: CHOOSE ONE OF TEN SAVED GAMES",
+    "ESC: MENU",
 ];
 
 /// The part of the game that is saved.

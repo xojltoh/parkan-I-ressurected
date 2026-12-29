@@ -2,7 +2,7 @@
 //! What they say and do is up to the space game.
 
 use crate::hud::{self, GREEN, RED, WHITE, fill, font, paint, paint_at, sprite, text};
-use crate::library::{Library, find_file, open_archive};
+use crate::library::{Library, find_file, is_russian, open_archive};
 use crate::render::Frame;
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
@@ -281,10 +281,9 @@ impl Terminal {
         let archive = open_archive(game, "COMP.LIB")?;
         let picture = |name| Ok((name, sprite(&archive, &format!("{name}.NGB"))?));
         let goods = open_archive(game, "INVENT.LIB")?;
-        let (guide, words) = match find_file(game, "PARKANR.HLP")? {
-            Some(path) => (path, &RUSSIAN),
-            None => (find_file(game, "PARKANE.HLP")?.context("no PARKANE.HLP")?, &ENGLISH),
-        };
+        let (guide, words) =
+            if is_russian(game)? { ("PARKANR.HLP", &RUSSIAN) } else { ("PARKANE.HLP", &ENGLISH) };
+        let guide = find_file(game, guide)?.with_context(|| format!("no {guide}"))?;
         Ok(Self {
             pictures: PICTURES.into_iter().map(picture).collect::<Result<_>>()?,
             goods: GOODS_PICTURES

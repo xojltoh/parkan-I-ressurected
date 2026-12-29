@@ -2,6 +2,7 @@
 
 use crate::game::{Noise, Tone, WEAPONS};
 use crate::hud::{Hud, SCREEN};
+use crate::menu::{Choice, Menu};
 use crate::render::Frame;
 use crate::save::{self, SLOTS, Save};
 use crate::session::{Controls, Session};
@@ -27,7 +28,7 @@ const SENSITIVITY: f32 = 0.0025;
 /// Taller windows are rendered at half resolution, then a third, and so on.
 const MAX_HEIGHT: u32 = 1100;
 
-const HELP: [&str; 13] = [
+const HELP: [&str; 11] = [
     "MOUSE, LEFT BUTTON: LOOK, SHOOT",
     "W A S D: MOVE",
     "SPACE: JUMP",
@@ -38,9 +39,7 @@ const HELP: [&str; 13] = [
     "M: MUSIC",
     "L: FULL BRIGHTNESS",
     "",
-    "ESC: CONTINUE",
-    "ENTER: START AGAIN",
-    "Q: QUIT",
+    "ESC: MENU",
 ];
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
@@ -54,7 +53,9 @@ struct App {
     session: Session,
     /// Which saved game F5 and F9 are about, and what is in it.
     slot: usize,
-    saved: String,
+    menu: Menu,
+    /// The mouse, on the screen the game was made for.
+    pointer: [usize; 2],
     /// The space game, unless only a level is played.
     voyage: Option<Voyage>,
     hud: Hud,
@@ -89,7 +90,8 @@ pub fn run(folder: &Path, level: Option<&str>) -> Result<()> {
         hud: Hud::open(folder, &session.library)?,
         session,
         slot: 0,
-        saved: String::new(),
+        menu: Menu::open(folder)?,
+        pointer: [0, 0],
         voyage,
         speaker,
         paused: false,
@@ -175,17 +177,42 @@ impl App {
         save.write(&save::folder()?, self.slot)
     }
 
-    fn choose_slot(&mut self, slot: usize) {
-        self.slot = slot;
-        let save = save::folder().and_then(|folder| Save::read(&folder, slot));
-        self.saved = match save {
+    /// What is saved in each slot.
+    fn titles() -> Vec<String> {
+        let title = |slot| match save::folder().and_then(|folder| Save::read(&folder, slot)) {
             Ok(Some(save)) => save.title(),
-            Ok(None) => "EMPTY".to_owned(),
+            Ok(None) => "-".to_owned(),
             Err(error) => {
                 eprintln!("{error:#}");
                 "CANNOT BE READ".to_owned()
             }
         };
+        (0..SLOTS).map(title).collect()
+    }
+
+    fn choose(&mut self, event_loop: &ActiveEventLoop, choice: Choice) -> Result<()> {
+        match choice {
+            Choice::Continue => self.pause(false),
+            Choice::ShowSlots => self.menu.titles = Self::titles(),
+            Choice::Load(slot) => {
+                self.slot = slot;
+                let result = self.load();
+                self.report(result);
+            }
+            Choice::Save(_) if self.is_over() => {}
+            Choice::Save(slot) => {
+                self.slot = slot;
+                let result = self.save();
+                self.pause(false);
+                self.report(result.map(|()| "SAVED"));
+            }
+            Choice::Restart => {
+                self.pause(false);
+                return self.restart();
+            }
+            Choice::Quit => event_loop.exit(),
+        }
+        Ok(())
     }
 
     /// Returns what to tell the player.
@@ -206,7 +233,7 @@ impl App {
 
     fn pause(&mut self, paused: bool) {
         if paused && !self.paused {
-            self.choose_slot(self.slot);
+            self.menu.reset();
         }
         self.paused = paused;
         self.firing = false;
@@ -223,9 +250,11 @@ impl App {
         }
     }
 
-    fn click(&mut self) -> Result<()> {
+    fn click(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         if self.paused {
-            self.pause(false);
+            if let Some(choice) = self.menu.click(self.pointer) {
+                return self.choose(event_loop, choice);
+            }
         } else if let Some(voyage) = self.voyage.as_mut().filter(|voyage| voyage.has_page()) {
             return voyage.click(&mut self.session);
         } else {
@@ -243,7 +272,10 @@ impl App {
         for ((place, full), (at, side)) in place.iter_mut().zip(SCREEN).zip(sides) {
             *place = (at.max(0.0) as usize * full / (side as usize).max(1)).min(full - 1);
         }
-        if let Some(voyage) = &mut self.voyage {
+        self.pointer = place;
+        if self.paused {
+            self.menu.point(place);
+        } else if let Some(voyage) = &mut self.voyage {
             voyage.point(place);
         }
     }
@@ -264,7 +296,9 @@ impl App {
         // A long pause, such as loading, must not turn into a jump.
         let seconds = self.last.elapsed().as_secs_f32().min(0.1);
         self.last = Instant::now();
-        if !self.paused {
+        if self.paused {
+            self.menu.advance(seconds);
+        } else {
             self.advance_games(seconds)?;
         }
         if let Some(voyage) = &mut self.voyage
@@ -366,10 +400,12 @@ impl App {
             voyage.draw_page(&mut self.frame, &self.session);
         }
         if self.paused {
-            let help = if voyage.is_some() { &voyage::HELP[..] } else { &HELP[..] };
-            let saved = format!("< SAVED GAME {}: {} >", self.slot + 1, self.saved);
-            let lines: Vec<_> = help.iter().copied().chain(["", &saved]).collect();
-            self.hud.page(&mut self.frame, "PARKAN", &lines);
+            if self.menu.shows_keys() {
+                let help = if voyage.is_some() { &voyage::HELP[..] } else { &HELP[..] };
+                self.hud.page(&mut self.frame, "PARKAN", help);
+            } else {
+                self.menu.draw(&mut self.frame);
+            }
         }
 
         surface.resize(width, height).map_err(|e| anyhow!("{e}"))?;
@@ -386,7 +422,11 @@ impl App {
         Ok(())
     }
 
-    fn press(&mut self, key: KeyCode) -> Result<()> {
+    fn press(&mut self, event_loop: &ActiveEventLoop, key: KeyCode) -> Result<()> {
+        if self.paused && !matches!(key, KeyCode::F5 | KeyCode::F9) {
+            let choice = self.menu.press(key);
+            return choice.map_or(Ok(()), |choice| self.choose(event_loop, choice));
+        }
         if !self.paused
             && let Some(voyage) = &mut self.voyage
             && voyage.press(&mut self.session, key)?
@@ -394,11 +434,8 @@ impl App {
             return Ok(());
         }
         match key {
-            KeyCode::Escape => self.pause(!self.paused),
-            KeyCode::Enter if self.paused || self.is_over() => {
-                self.pause(false);
-                return self.restart();
-            }
+            KeyCode::Escape => self.pause(true),
+            KeyCode::Enter if self.is_over() => return self.restart(),
             KeyCode::F9 => {
                 let result = self.load();
                 self.report(result);
@@ -406,15 +443,7 @@ impl App {
             KeyCode::F5 if !self.is_over() => {
                 let result = self.save();
                 self.report(result.map(|()| "SAVED"));
-                if self.paused {
-                    self.choose_slot(self.slot);
-                }
             }
-            KeyCode::ArrowRight if self.paused => self.choose_slot((self.slot + 1) % SLOTS),
-            KeyCode::ArrowLeft if self.paused => {
-                self.choose_slot((self.slot + SLOTS - 1) % SLOTS);
-            }
-            _ if self.paused => {}
             KeyCode::KeyK | KeyCode::KeyM => {
                 if let Some(speaker) = &mut self.speaker {
                     speaker.toggle_music();
@@ -474,7 +503,7 @@ impl ApplicationHandler for App {
                     self.firing = false;
                     return;
                 }
-                let result = self.click();
+                let result = self.click(event_loop);
                 self.check(event_loop, result);
             }
             WindowEvent::CursorMoved { position, .. } => self.point(position.x, position.y),
@@ -495,10 +524,7 @@ impl ApplicationHandler for App {
                 if event.state == ElementState::Released {
                     self.keys.remove(&key);
                 } else if self.keys.insert(key) {
-                    if key == KeyCode::KeyQ && self.paused {
-                        event_loop.exit();
-                    }
-                    let result = self.press(key);
+                    let result = self.press(event_loop, key);
                     self.check(event_loop, result);
                 }
             }
