@@ -2,7 +2,7 @@
 
 use crate::assets::{Assets, ITEM_KINDS};
 use crate::render::{Actors, Camera, Point, dot, subtract};
-use crate::robot::{self, KINDS, Robot};
+use crate::robot::{self, KINDS, Robot, SMALLEST};
 use crate::scene::{Scene, Sprite};
 use crate::walk::{EYE_HEIGHT, obstacle};
 use parkan_formats::image::Palette;
@@ -28,6 +28,11 @@ const FRAMES_PER_SECOND: f32 = 14.0;
 const MESSAGE_TIME: f32 = 4.0;
 /// Robots do not appear closer than this to someone who enters.
 const CLEARANCE: f32 = 700.0;
+/// It comes from the space game in the original. With this, robots attack
+/// after some hesitation.
+const START_MOOD: i32 = -10;
+/// What each broken robot adds.
+const REVENGE: i32 = -2;
 const MAX_ROBOTS: usize = 6;
 const MAX_ITEMS: usize = 8;
 
@@ -117,6 +122,8 @@ pub struct Game {
     #[serde(skip)]
     message: Option<(String, f32)>,
     random: Random,
+    /// What robots think of the player: below 0, they are hostile.
+    mood: i32,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -195,7 +202,8 @@ impl Game {
             effects: Vec::new(),
             noises: Vec::new(),
             message: None,
-            random: Random(seed | 1),
+            random: Random::new(seed),
+            mood: START_MOOD,
         }
     }
 
@@ -340,16 +348,20 @@ impl Game {
         let target = (!self.is_over()).then_some(player);
         let mut population = std::mem::take(self.population());
         for robot in &mut population.robots {
-            let act = robot.update(scene, target, &mut self.random, seconds);
+            let act = robot.update(scene, target, self.mood, &mut self.random, seconds);
             let place = Some(robot.body().feet);
             match act {
                 Some(robot::Act::Speak(sound)) => self.noises.push(Noise { sound, place }),
-                Some(robot::Act::Fire { from, direction }) => {
-                    let weapon = robot.kind().weapon;
+                Some(robot::Act::Fire { weapon, shots }) => {
                     self.noises.push(Noise { sound: WEAPONS[weapon].sound, place });
-                    let shot =
-                        Shot { weapon, position: from, direction, age: 0.0, by_player: false };
-                    self.shots.push(shot);
+                    let shots = shots.into_iter().map(|[position, direction]| Shot {
+                        weapon,
+                        position,
+                        direction,
+                        age: 0.0,
+                        by_player: false,
+                    });
+                    self.shots.extend(shots);
                 }
                 None => {}
             }
@@ -418,6 +430,7 @@ impl Game {
         }
         let place = Some(robot.body().feet);
         let cleared = working(level).next().is_none();
+        self.mood += REVENGE;
         self.noises.push(Noise { sound: ROBOT_BREAKS, place });
         if cleared {
             let [clear, size] = self.progress();
@@ -555,7 +568,10 @@ impl Population {
         let pick = |random: u64, count: usize| (random % count as u64) as usize;
         let robots = robots.into_iter().map(|(place, random)| {
             let yaw = pick(random >> 8, 8) as f32 * std::f32::consts::FRAC_PI_4;
-            Robot::new(pick(random, KINDS.len()), place, yaw)
+            let fitting: Vec<_> =
+                (0..KINDS.len()).filter(|&kind| KINDS[kind].fits(scene, place)).collect();
+            let kind = fitting.get(pick(random, fitting.len().max(1)));
+            Robot::new(kind.copied().unwrap_or(SMALLEST), place, yaw)
         });
         let items = items
             .into_iter()
@@ -613,6 +629,10 @@ pub fn unit(vector: Point) -> Point {
 pub struct Random(u64);
 
 impl Random {
+    pub fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
     pub fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -624,9 +644,8 @@ impl Random {
         (self.next() % limit as u64) as usize
     }
 
-    /// From -1 to 1.
-    pub fn spread(&mut self) -> f32 {
-        self.below(2001) as f32 / 1000.0 - 1.0
+    pub fn below_i32(&mut self, limit: u16) -> i32 {
+        (self.next() % u64::from(limit)) as i32
     }
 }
 
@@ -744,7 +763,7 @@ mod tests {
     fn nobody_appears_next_to_the_player() {
         let mut scene = scene(false);
         scene.places.robots = (0_u8..20).map(|i| [f32::from(i) * 100.0, 0.0, 0.0]).collect();
-        let level = Population::new(&scene, [0.0; 3], &mut Random(3));
+        let level = Population::new(&scene, [0.0; 3], &mut Random::new(3));
         assert_eq!(level.robots.len(), MAX_ROBOTS);
         assert!(level.robots.iter().all(|robot| robot.body().feet[0] > CLEARANCE));
     }

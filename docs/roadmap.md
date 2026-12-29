@@ -7,11 +7,11 @@ files of an original installation.
 2. **Walkable levels** (done): `viewer`; walls, doors, lifts, and gates that
    join levels into stations.
 3. **Indoor action** (done): robots, weapons, items, helmet, sound and music,
-   saves. Who is on board, what is found, the robots' weapons and behavior
-   and the goal, to clear a station, are inventions; the original gets them
-   from the space game and from code that is not understood yet.
+   saves. Robots behave as in the original. Who is on board, what is found,
+   how robots feel about the player at first, and the goal, to clear a
+   station, are inventions; the original gets them from the space game.
 4. **Indoor game as in the original** (`WALK3D.DLL`): computers and buttons,
-   inventory, cargo, robots and dialogue, lighting (`LGT`), water.
+   inventory, cargo, dialogue, lighting (`LGT`), water.
 5. **Video**: `NAV` (Indeo 3 and 4).
 6. **Space game** (`PARKAN.EXE`): star map, flight, trade, missions, and the
    original menus and saves. By far the largest part.
@@ -23,6 +23,15 @@ files of an original installation.
   1002 places for robots. 500-504 are unknown.
 - Robots 101-110 have a strength of 60, 60, 60, 60, 100, 60, 550, 60, 60 and
   120, and break below 10. One in five leaves an item.
+- Robots act every 90 ms, times their delay in `PARKAN.SCT` plus one, and
+  walk 30 units times their scale straight on each time. They turn at
+  obstacles. The space game gives them a mood; each broken robot lowers it by
+  2. Below -5 minus a random number up to 14 they attack whoever they see
+  ahead (107 only within 900 units); below minus such a number, 7 in 100
+  times, they turn to the player wherever they are; above 0, 5 in 100 times.
+- An attack shoots on its third picture, from all guns in parallel. Guns, by
+  the function at `1002baa0`: how far to the side and below the top, times
+  scale and 70, and the chances of the four weapons.
 - Weapons: laser, automatic gun, small and big rockets hold 2000, 20, 10 and
   5, do a damage of 5, 10, 20 and 50, have a speed of 3.5, 2.5, 2 and 1.5
   (times 6790 of the game's units, 70 to one of the level files) and pause

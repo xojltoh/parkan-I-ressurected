@@ -1,63 +1,108 @@
-//! Robots: they walk around, chase the player and shoot.
+//! Robots: they walk straight on, turn at obstacles, and shoot at the player
+//! if they are hostile. The rules and numbers are those of `WALK3D.DLL`.
 
 use crate::game::{Body, Random, unit};
 use crate::render::{Camera, Point, subtract};
 use crate::scene::Scene;
-use crate::walk::{EYE_HEIGHT, Walker, obstacle};
+use crate::walk::{EYE_HEIGHT, Walker, floor_below, obstacle};
 use serde::{Deserialize, Serialize};
+use std::f32::consts::{FRAC_PI_4, FRAC_PI_8};
 
-/// How far robots see, and how near they come.
-const SIGHT: f32 = 2600.0;
-const RANGE: f32 = 1500.0;
-const NEAR: f32 = 320.0;
-/// Seconds of a run or death picture, and of an attack picture.
-const FRAME: f32 = 0.13;
-const ATTACK_FRAME: f32 = 0.16;
-/// The attack picture on which the shot leaves.
-const FIRING_FRAME: usize = 2;
-/// Broken robots lie for a while.
+/// Robots act this often, or every few times.
+const TICK: f32 = 0.09;
+/// How far they walk each time, if they are not scaled.
+const STEP: f32 = 30.0;
+/// Pictures of an attack before and with the shot.
+const AIMING: usize = 3;
+/// How near the largest robot must be to shoot.
+const SHORT_RANGE: f32 = 900.0;
+const TALKING_RANGE: f32 = 512.0;
+/// Seconds of a picture of a breaking robot, and how long it lies.
+const BREAKING_FRAME: f32 = 0.13;
 const REST: f32 = 6.0;
+/// How much deeper the floor ahead may be. A guess.
+const DROP: f32 = 100.0;
+const KNEE: f32 = 50.0;
 const DIRECTIONS: usize = 8;
 
 /// The type numbers of the game are the index plus 101.
 pub const KINDS: [Kind; 10] = [
-    kind(19, 60, 0, 170.0, None),
-    kind(7, 60, 1, 190.0, Some(25)),
-    kind(30, 60, 0, 230.0, None),
-    kind(41, 60, 2, 120.0, Some(26)),
-    kind(52, 100, 1, 170.0, Some(27)),
-    kind(63, 60, 1, 180.0, Some(28)),
-    kind(74, 550, 3, 100.0, Some(29)),
-    kind(85, 60, 0, 170.0, Some(30)),
-    kind(96, 60, 2, 130.0, Some(31)),
-    kind(107, 120, 0, 150.0, Some(32)),
+    kind(19, 60, [0.9, 256.0], [1, 4], &[-70.0, 70.0], 137.0, [50, 50, 0, 0], Some(24)),
+    kind(7, 60, [1.0, 256.0], [2, 4], &[0.0], 95.0, [0, 50, 50, 0], Some(25)),
+    kind(30, 60, [1.0, 128.0], [1, 5], &[16.0], 70.0, [50, 50, 0, 0], None),
+    kind(41, 60, [0.91, 256.0], [2, 4], &[-40.0, 40.0], 60.0, [25, 25, 25, 25], Some(26)),
+    kind(52, 100, [1.0, 256.0], [1, 4], &[70.0], 150.0, [75, 0, 0, 25], Some(27)),
+    kind(63, 60, [1.0, 256.0], [1, 4], &[0.0], 77.0, [60, 0, 40, 0], Some(28)),
+    kind(74, 550, [2.2, 256.0], [0, 4], &[-20.0, 20.0], 133.0, [25, 25, 25, 25], Some(29)),
+    kind(85, 60, [1.0, 256.0], [1, 4], &[10.0], 80.0, [50, 0, 50, 0], Some(30)),
+    kind(96, 60, [1.0, 256.0], [1, 4], &[-60.0, 60.0], 73.0, [0, 90, 0, 10], Some(31)),
+    kind(107, 120, [1.0, 256.0], [1, 5], &[-50.0, 50.0], 133.0, [30, 30, 20, 20], Some(32)),
 ];
 
-/// Strength and pictures are from `WALK3D.DLL` and `PARKAN.SCT`; weapons and
-/// speeds are guesses.
+pub const SMALLEST: usize = 2;
+const LARGEST: usize = 6;
+
 pub struct Kind {
-    /// The first of its prototypes: eight directions, death, attack, rest.
+    /// The first of its prototypes: eight directions, death, attack.
     prototype: usize,
     health: i32,
-    pub weapon: usize,
-    speed: f32,
-    /// The sound it makes when it sees the player.
+    /// Everything about a robot grows with its scale.
+    scale: f32,
+    height: f32,
+    /// How often it lets a tick pass, and how many pictures its attack has.
+    delay: u8,
+    attack: usize,
+    /// Its guns: how far to the left, and how far below the top.
+    guns: &'static [f32],
+    gun_depth: f32,
+    /// How many of a hundred shots are from each weapon.
+    chances: [usize; 4],
+    /// The sound it makes near the player.
     voice: Option<usize>,
 }
 
+#[expect(clippy::too_many_arguments, reason = "keeps the table of robots readable")]
 const fn kind(
     prototype: usize,
     health: i32,
-    weapon: usize,
-    speed: f32,
+    [scale, size]: [f32; 2],
+    [delay, attack]: [u8; 2],
+    guns: &'static [f32],
+    gun_depth: f32,
+    chances: [usize; 4],
     voice: Option<usize>,
 ) -> Kind {
-    Kind { prototype, health, weapon, speed, voice }
+    let (height, attack) = (scale * size, attack as usize);
+    Kind { prototype, health, scale, height, delay, attack, guns, gun_depth, chances, voice }
 }
 
 impl Kind {
     pub fn prototypes(&self) -> std::ops::Range<usize> {
-        self.prototype..self.prototype + DIRECTIONS + 3
+        self.prototype..self.prototype + DIRECTIONS + 2
+    }
+
+    /// Seconds between decisions.
+    fn pause(&self) -> f32 {
+        TICK * (f32::from(self.delay) + 1.0)
+    }
+
+    fn step(&self) -> f32 {
+        STEP * self.scale
+    }
+
+    /// Whether there is room for it.
+    pub fn fits(&self, scene: &Scene, [x, y, z]: Point) -> bool {
+        obstacle(scene, [x, y, z + KNEE], [x, y, z + self.height * 0.9]).is_none()
+    }
+
+    fn choose_weapon(&self, random: &mut Random) -> usize {
+        let mut number = random.below(100);
+        let chosen = self.chances.iter().position(|&chance| {
+            let chosen = number < chance;
+            number = number.saturating_sub(chance);
+            chosen
+        });
+        chosen.unwrap_or(0)
     }
 }
 
@@ -70,23 +115,24 @@ pub struct Robot {
     task: Task,
     /// Seconds since the task began.
     clock: f32,
-    /// Seconds until it can shoot again.
+    /// Seconds until the next decision.
     pause: f32,
-    /// Where the player was last seen.
-    trail: Option<Point>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 enum Task {
-    Rest,
-    Walk(Point),
+    Walk,
     Attack { fired: bool },
     Broken,
 }
 
 pub enum Act {
     Speak(usize),
-    Fire { from: Point, direction: Point },
+    /// Each shot has a place and a direction.
+    Fire {
+        weapon: usize,
+        shots: Vec<[Point; 2]>,
+    },
 }
 
 impl Robot {
@@ -97,10 +143,9 @@ impl Robot {
             view,
             walker: Walker::new(&view),
             health: KINDS[kind].health,
-            task: Task::Rest,
+            task: Task::Walk,
             clock: 0.0,
             pause: 1.0,
-            trail: None,
         }
     }
 
@@ -113,9 +158,14 @@ impl Robot {
         &KINDS[self.kind]
     }
 
-    pub fn body(&self) -> Body {
+    fn feet(&self) -> Point {
         let [x, y, _] = self.view.position;
-        Body { feet: [x, y, self.walker.feet], radius: 55.0, height: 230.0 }
+        [x, y, self.walker.feet]
+    }
+
+    pub fn body(&self) -> Body {
+        let height = self.kind().height;
+        Body { feet: self.feet(), radius: height * 0.22, height: height * 0.9 }
     }
 
     pub fn is_broken(&self) -> bool {
@@ -126,90 +176,150 @@ impl Robot {
         self.is_broken() && self.clock > REST
     }
 
-    /// It breaks if less than `least` of its strength is left, and goes to
-    /// see who shot otherwise.
+    /// It breaks if less than `least` of its strength is left, and turns to
+    /// who shot otherwise.
     pub fn damage(&mut self, damage: i32, least: i32, shooter: Point) {
         self.health -= damage;
-        self.trail = Some(shooter);
         if self.health < least {
             self.begin(Task::Broken);
+        } else if self.task == Task::Walk {
+            self.face(shooter);
         }
     }
 
     fn begin(&mut self, task: Task) {
         self.task = task;
         self.clock = 0.0;
+        self.pause = self.kind().pause();
     }
 
+    /// The mood is below 0 if robots dislike the player.
     pub fn update(
         &mut self,
         scene: &Scene,
         player: Option<Body>,
+        mood: i32,
         random: &mut Random,
         seconds: f32,
     ) -> Option<Act> {
         self.clock += seconds;
-        self.pause -= seconds;
-        if self.is_broken() {
+        let target = player.map(|body| [body.feet[0], body.feet[1], body.feet[2] + EYE_HEIGHT]);
+        match self.task {
+            Task::Walk => {
+                self.advance(scene, seconds);
+                self.pause -= seconds;
+                if self.pause > 0.0 {
+                    return None;
+                }
+                self.pause = self.kind().pause();
+                self.decide(scene, target?, mood, random)
+            }
+            Task::Attack { fired } => self.attack(scene, target, fired, random),
+            Task::Broken => None,
+        }
+    }
+
+    fn advance(&mut self, scene: &Scene, seconds: f32) {
+        if !self.is_free(scene, self.view.yaw) {
+            return;
+        }
+        let way = self.kind().step() / self.kind().pause() * seconds;
+        let (sin, cos) = self.view.yaw.sin_cos();
+        self.walker.walk(&mut self.view, scene, [cos * way, sin * way], false, seconds);
+    }
+
+    fn decide(
+        &mut self,
+        scene: &Scene,
+        target: Point,
+        mood: i32,
+        random: &mut Random,
+    ) -> Option<Act> {
+        let angry = |limit: i32, random: &mut Random| mood < limit - random.below_i32(15);
+        if angry(-5, random) && self.may_shoot(scene, target) {
+            self.face(target);
+            self.begin(Task::Attack { fired: false });
             return None;
         }
-        let target = player.map(|body| [body.feet[0], body.feet[1], body.feet[2] + 120.0]);
-        let seen = target.filter(|&target| self.sees(scene, target));
-        let noticed = seen.is_some() && self.trail.is_none();
-        if let Some(target) = seen {
-            self.trail = Some(target);
-        }
-        let act = match self.task {
-            Task::Attack { fired } => self.attack(seen, fired, random),
-            _ if seen.is_some_and(|target| self.may_shoot(target)) => {
-                self.begin(Task::Attack { fired: false });
-                None
-            }
-            Task::Walk(goal) => {
-                self.advance(scene, goal, seen.is_some(), seconds);
-                None
-            }
-            _ => {
-                self.choose_goal(scene, random);
-                None
-            }
-        };
-        let voice = self.kind().voice.filter(|_| noticed).map(Act::Speak);
-        act.or(voice)
-    }
-
-    fn sees(&self, scene: &Scene, target: Point) -> bool {
-        let away = subtract(target, self.view.position);
-        let distance = away[0].hypot(away[1]);
-        let forward = self.view.forward();
-        // Behind its back only if it already knows, or if someone is close.
-        let ahead = away[0] * forward[0] + away[1] * forward[1] > 0.0;
-        distance < SIGHT
-            && (ahead || self.trail.is_some() || distance < NEAR)
-            && obstacle(scene, self.view.position, target).is_none()
-    }
-
-    fn may_shoot(&self, target: Point) -> bool {
-        let away = subtract(target, self.view.position);
-        self.pause <= 0.0 && away[0].hypot(away[1]) < RANGE
-    }
-
-    fn attack(&mut self, seen: Option<Point>, fired: bool, random: &mut Random) -> Option<Act> {
-        let frame = (self.clock / ATTACK_FRAME) as usize;
-        if let Some(target) = seen {
+        // Friends come too, to talk.
+        let comes = angry(0, random) && random.below(100) < 7;
+        if comes || mood > 0 && random.below(100) < 5 {
             self.face(target);
         }
-        if frame >= 2 * FIRING_FRAME {
-            self.pause = 0.8 + random.below(1200) as f32 / 1000.0;
-            self.begin(Task::Rest);
-        } else if frame >= FIRING_FRAME && !fired {
+        self.turn_at_obstacles(scene, random);
+        let [x, y, _] = subtract(target, self.view.position);
+        let talks = x.hypot(y) < TALKING_RANGE && random.below(100) < 3;
+        self.kind().voice.filter(|_| talks).map(Act::Speak)
+    }
+
+    /// Whether it can go on in a direction.
+    fn is_free(&self, scene: &Scene, yaw: f32) -> bool {
+        let [x, y, z] = self.feet();
+        let way = self.kind().step() + 36.0;
+        let ahead = [x + yaw.cos() * way, y + yaw.sin() * way];
+        let at = |[x, y]: [f32; 2], height: f32| [x, y, z + height];
+        let floor = floor_below(scene, at(ahead, KNEE));
+        floor.is_some_and(|floor| floor > z - DROP)
+            && obstacle(scene, at([x, y], KNEE), at(ahead, KNEE)).is_none()
+            && self.kind().fits(scene, at(ahead, 0.0))
+    }
+
+    /// Looks to both sides for the nearest direction that is free.
+    fn turn_at_obstacles(&mut self, scene: &Scene, random: &mut Random) {
+        let side = if random.below(2) == 0 { FRAC_PI_8 } else { -FRAC_PI_8 };
+        let turns = (1_u8..=8).flat_map(|n| [f32::from(n) * side, f32::from(n) * -side]);
+        let directions = std::iter::once(0.0).chain(turns).map(|turn| self.view.yaw + turn);
+        if let Some(yaw) = directions.into_iter().find(|&yaw| self.is_free(scene, yaw)) {
+            self.view.yaw = yaw;
+        }
+    }
+
+    /// Where its guns are, and how far each is from the middle. Without those
+    /// that stick through a wall.
+    fn guns(&self, scene: &Scene) -> impl Iterator<Item = [Point; 2]> {
+        let kind = self.kind();
+        let [x, y, z] = self.feet();
+        let (sin, cos) = self.view.yaw.sin_cos();
+        let up = z + kind.height - kind.gun_depth * kind.scale;
+        let guns = kind.guns.iter().map(move |left| {
+            let left = left * kind.scale;
+            let aside = [-sin * left, cos * left, 0.0];
+            [[x + aside[0], y + aside[1], up], aside]
+        });
+        guns.filter(move |&[gun, _]| obstacle(scene, [x, y, up], gun).is_none())
+    }
+
+    fn may_shoot(&self, scene: &Scene, target: Point) -> bool {
+        // The three pictures from behind do not turn into an attack.
+        let [x, y, _] = subtract(target, self.view.position);
+        self.direction(target).abs_diff(DIRECTIONS / 2) > 1
+            && (self.kind != LARGEST || x.hypot(y) < SHORT_RANGE)
+            && self.guns(scene).any(|[gun, _]| obstacle(scene, gun, target).is_none())
+    }
+
+    fn attack(
+        &mut self,
+        scene: &Scene,
+        target: Option<Point>,
+        fired: bool,
+        random: &mut Random,
+    ) -> Option<Act> {
+        let ticks = (self.clock / TICK) as usize;
+        if ticks > self.kind().attack {
+            self.begin(Task::Walk);
+        } else if ticks >= AIMING && !fired {
             self.task = Task::Attack { fired: true };
-            let [x, y, z] = self.view.position;
-            let from = [x, y, z - 20.0];
-            let target = seen.or(self.trail)?;
-            let aim = unit(subtract(target, from));
-            let direction = unit(aim.map(|value| value + random.spread() * 0.035));
-            return Some(Act::Fire { from, direction });
+            let target = target?;
+            // Two guns shoot side by side, not at one point.
+            let shots = self.guns(scene).map(|[gun, aside]| {
+                let aside = if self.kind().guns.len() > 1 { aside } else { [0.0; 3] };
+                let target = std::array::from_fn(|i| target[i] + aside[i]);
+                [gun, unit(subtract(target, gun))]
+            });
+            return Some(Act::Fire {
+                weapon: self.kind().choose_weapon(random),
+                shots: shots.collect(),
+            });
         }
         None
     }
@@ -219,65 +329,14 @@ impl Robot {
         self.view.yaw = away[1].atan2(away[0]);
     }
 
-    fn advance(&mut self, scene: &Scene, goal: Point, seen: bool, seconds: f32) {
-        self.face(goal);
-        let old = self.view.position;
-        let away = subtract(goal, old);
-        let distance = away[0].hypot(away[1]);
-        let step = (self.kind().speed * seconds).min(distance);
-        let (sin, cos) = self.view.yaw.sin_cos();
-        self.walker.walk(&mut self.view, scene, [cos * step, sin * step], false, seconds);
-        let new = self.view.position;
-        let moved = (new[0] - old[0]).hypot(new[1] - old[1]);
-        let near = distance < if seen { NEAR } else { 40.0 };
-        // Someone in sight may have moved.
-        let outdated = seen && self.clock > 1.0;
-        if near || outdated || moved < step * 0.3 {
-            if !seen && (near || moved < step * 0.3) {
-                self.trail = None;
-            }
-            self.begin(Task::Rest);
-        }
-    }
-
-    /// Goes after the player, or to a place it can walk to in a straight line.
-    fn choose_goal(&mut self, scene: &Scene, random: &mut Random) {
-        if let Some(goal) = self.trail {
-            let away = subtract(goal, self.view.position);
-            if away[0].hypot(away[1]) > NEAR {
-                self.begin(Task::Walk(goal));
-            } else if self.clock > 3.0 {
-                self.trail = None;
-            }
-            return;
-        }
-        let places = &scene.places;
-        let count = places.robots.len() + places.items.len();
-        if self.clock < 1.5 || count == 0 {
-            return;
-        }
-        let chosen = random.below(count);
-        let mut all = places.robots.iter().chain(&places.items);
-        let Some(&[x, y, z]) = all.nth(chosen) else { return };
-        let goal = [x, y, z + EYE_HEIGHT];
-        if obstacle(scene, self.view.position, goal).is_none() {
-            self.begin(Task::Walk(goal));
-        } else {
-            // Not all robots try again at the same time.
-            self.clock = 1.0 + random.below(400) as f32 / 1000.0;
-        }
-    }
-
     /// The prototype and the number of the picture seen from a place.
     pub fn picture(&self, from: Point) -> (usize, usize) {
         let first = self.kind().prototype;
-        let frame = (self.clock / FRAME) as usize;
-        let direction = self.direction(from);
+        let ticks = |tick: f32| (self.clock / tick) as usize;
         match self.task {
-            Task::Walk(_) => (first + direction, frame),
-            Task::Broken => (first + DIRECTIONS, frame),
-            Task::Attack { .. } => (first + DIRECTIONS + 1, (self.clock / ATTACK_FRAME) as usize),
-            Task::Rest => (first + DIRECTIONS + 2, direction),
+            Task::Walk => (first + self.direction(from), ticks(self.kind().pause())),
+            Task::Broken => (first + DIRECTIONS, ticks(BREAKING_FRAME)),
+            Task::Attack { .. } => (first + DIRECTIONS + 1, ticks(TICK).saturating_sub(1)),
         }
     }
 
@@ -286,7 +345,97 @@ impl Robot {
     fn direction(&self, from: Point) -> usize {
         let away = subtract(from, self.view.position);
         let turned = away[1].atan2(away[0]) - self.view.yaw;
-        let eighths = (turned / std::f32::consts::FRAC_PI_4).round() as i32;
+        let eighths = (turned / FRAC_PI_4).round() as i32;
         eighths.rem_euclid(8) as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::walk::Solid;
+
+    /// A floor that ends at -1000 and 1000 of the first axis, and a wall at
+    /// 600.
+    fn scene() -> Scene {
+        let (near, far) = (1000.0, 9000.0);
+        let floor = [[-near, -far, 0.0], [near, -far, 0.0], [near, far, 0.0], [-near, far, 0.0]];
+        let wall = [[600.0, -4.0 * far, -far], [600.0, 4.0 * far, -far], [600.0, 0.0, 4.0 * far]];
+        let triangles = [[floor[0], floor[1], floor[2]], [floor[0], floor[2], floor[3]], wall];
+        Scene {
+            solids: triangles.map(|corners| Solid::new(corners, None)).into(),
+            ..Scene::default()
+        }
+    }
+
+    const PLAYER: Body = Body { feet: [0.0; 3], radius: 34.0, height: 172.0 };
+
+    fn play(robot: &mut Robot, player: Body, mood: i32, seconds: f32) -> Vec<Act> {
+        let (scene, mut random) = (scene(), Random::new(7));
+        let steps = 0..(seconds * 30.0) as usize;
+        let act = |_| robot.update(&scene, Some(player), mood, &mut random, 1.0 / 30.0);
+        steps.filter_map(act).collect()
+    }
+
+    #[test]
+    fn walks_until_a_wall_or_an_edge() {
+        for yaw in [0.0, std::f32::consts::PI] {
+            for kind in 0..KINDS.len() {
+                let mut robot = Robot::new(kind, [0.0; 3], yaw);
+                for _ in 0..120 {
+                    play(&mut robot, PLAYER, 0, 1.0);
+                    let [x, _, z] = robot.body().feet;
+                    assert!((-1000.0..600.0).contains(&x) && z == 0.0, "{kind}: {x} {z}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_hostile_robots_shoot_and_only_ahead() {
+        let shots = |mood, yaw, seconds| {
+            let mut robot = Robot::new(0, [-900.0, 0.0, 0.0], yaw);
+            let acts = play(&mut robot, PLAYER, mood, seconds);
+            acts.iter().filter(|act| matches!(act, Act::Fire { .. })).count()
+        };
+        assert_eq!(shots(0, 0.0, 20.0), 0);
+        assert_eq!(shots(-5, 0.0, 20.0), 0);
+        // An attack takes five ticks, and two more pass before the next.
+        assert!((13..=15).contains(&shots(-20, 0.0, 10.0)), "{}", shots(-20, 0.0, 10.0));
+        assert_eq!(shots(-20, std::f32::consts::PI, 1.1), 0);
+        // Not even with a gun that would reach through the wall.
+        let behind_wall = Body { feet: [800.0, 0.0, 0.0], ..PLAYER };
+        let mut robot = Robot::new(0, [560.0, 0.0, 0.0], 1.0);
+        let acts = play(&mut robot, behind_wall, -20, 60.0);
+        assert!(!acts.iter().any(|act| matches!(act, Act::Fire { .. })));
+    }
+
+    #[test]
+    fn two_guns_shoot_side_by_side() {
+        let mut robot = Robot::new(0, [-900.0, 0.0, 0.0], 0.0);
+        let acts = play(&mut robot, PLAYER, -20, 3.0);
+        let shots = acts.into_iter().find_map(|act| match act {
+            Act::Fire { shots, .. } => Some(shots),
+            Act::Speak(_) => None,
+        });
+        let [[right, a], [left, b]] = shots.unwrap().try_into().unwrap();
+        assert!((left[1] - right[1] - 126.0).abs() < 0.1, "{left:?} {right:?}");
+        assert!((right[2] - 107.1).abs() < 0.1);
+        assert!(subtract(a, b).iter().all(|part| part.abs() < 0.001));
+    }
+
+    #[test]
+    fn weapons_are_chosen_by_their_chances() {
+        for kind in &KINDS {
+            assert_eq!(kind.chances.iter().sum::<usize>(), 100);
+            let mut random = Random::new(3);
+            let mut counts = [0; 4];
+            for _ in 0..10_000 {
+                counts[kind.choose_weapon(&mut random)] += 1;
+            }
+            for (count, chance) in counts.into_iter().zip(kind.chances) {
+                assert!((chance * 100).abs_diff(count) < 300, "{count} {chance}");
+            }
+        }
     }
 }

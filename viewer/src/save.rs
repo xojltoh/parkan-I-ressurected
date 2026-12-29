@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const FILE: &str = "save.json";
 
 #[derive(Deserialize, Serialize)]
@@ -107,7 +107,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let good = serde_json::to_string(&save("01A"))?;
         let bad = [
-            good.replace("\"version\":1", "\"version\":2"),
+            good.replace("\"version\":2", "\"version\":1"),
             good.replace("\"weapon\":0", "\"weapon\":9"),
             good[..good.len() / 2].to_owned(),
         ];
