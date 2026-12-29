@@ -607,6 +607,50 @@ fn robots_speak() -> Result<()> {
     anyhow::bail!("nobody speaks")
 }
 
+/// The first click on the map chooses a star, the second one jumps there.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_mouse_jumps_to_a_star() -> Result<()> {
+    use parkan_space::flight::FUEL;
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let mut frame = Frame::new(640, 480);
+    let campaign = &mut voyage.state.campaign;
+    campaign.flight.player.items[FUEL] = 100_000;
+    campaign.flight.player.items[parkan_space::campaign::SMALL_JUMPER] = 1;
+    let here = campaign.flight.system;
+    voyage.press(&mut session, KeyCode::KeyM)?;
+    // Some place near the middle has a star that is not this one.
+    let places = (100..500).step_by(20).flat_map(|x| (60..350).step_by(20).map(move |y| [x, y]));
+    for place in places {
+        voyage.point(place);
+        voyage.click(&mut session)?;
+        ensure!(voyage.state.campaign.flight.system == here || !voyage.has_page());
+        voyage.draw_page(&mut frame, &session);
+        voyage.click(&mut session)?;
+        if voyage.state.campaign.flight.system != here {
+            break;
+        }
+        // A click where one is closes the map.
+        if !voyage.has_page() {
+            voyage.press(&mut session, KeyCode::KeyM)?;
+        }
+    }
+    picture("map-mouse", &frame)?;
+    ensure!(voyage.state.campaign.flight.system != here && !voyage.has_page(), "no jump");
+    for step in 0..9 {
+        voyage.advance(&mut session, &HashSet::new(), 0.08)?;
+        voyage.films.stop();
+        voyage.draw_space(&mut frame);
+        if step % 4 == 0 {
+            picture(&format!("jump-{step}"), &frame)?;
+        }
+    }
+    Ok(())
+}
+
 /// Every clan has a face that speaks.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]

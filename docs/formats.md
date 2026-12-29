@@ -160,6 +160,16 @@ program (`448d48`): 4 a drone is back, 7 it leaves, 8 it is called, 9 and 10 a
 mission ends well or badly, 12 a ship of a meeting speaks, 14 a jump, 15 the
 time machine, 17 a planet is won. The Russian edition has no such file.
 
+## Star map: `STARMAP.LIB`
+
+`STARMA0`-`STARMA87` are 15 pixels wide: six sectors (`g449140` in the
+program: yellow to red) in four sizes, the largest first, for stars (0-23),
+groups of stars (24-47) and sectors (56-79). 48-51 is the ring around the place
+of the player, 52-55 the one around the chosen star, for all sizes.
+`JBOOM01`-`JBOOM10` is the flash of a jump. Colors are those of `SPACE.LIB`.
+The original shows one group at a time in a display; here all stars are on one
+page.
+
 ## Dialogue: `*.ROB` in `SPDIALOG.LIB`
 
 Text, a file for each clan and language. 21 sections of a number of lines, a

@@ -46,9 +46,21 @@ impl Voyage {
         if let Some(Page::Computer(computer)) = &mut self.page {
             computer.place.mouse = Some(mouse);
         }
+        self.pointer = Some(mouse);
     }
 
     pub fn click(&mut self, session: &mut Session) -> Result<()> {
+        if let (Some(Page::Chart(chart)), Some(mouse)) = (&mut self.page, self.pointer) {
+            // The first click chooses a star, the second one jumps.
+            return match chart.at(mouse) {
+                Some(star) if star == chart.cursor => self.jump(star),
+                Some(star) => {
+                    chart.cursor = star;
+                    Ok(())
+                }
+                None => Ok(()),
+            };
+        }
         let Some(Page::Computer(computer)) = &self.page else { return Ok(()) };
         let content = self.content(computer, session);
         match self.terminal.action(&computer.place, &content) {

@@ -1,24 +1,77 @@
 //! The map of stars, where the player chooses the next one.
 
-use crate::hud::{GREEN, SCREEN, WHITE, centered, fill, text};
+use crate::hud::{GREEN, WHITE, centered, paint, paint_at, sprite, text};
+use crate::library::open_archive;
 use crate::render::Frame;
+use anyhow::Result;
 use parkan_formats::font::Font;
+use parkan_formats::image::Palette;
+use parkan_formats::sprite::Sprite;
+use parkan_formats::starmap::System;
 use parkan_space::campaign::{Campaign, NoJump};
 use parkan_space::names;
+use std::path::Path;
 use winit::keyboard::KeyCode;
 
 /// The part of the screen with stars.
 const LEFT: usize = 30;
 const TOP: usize = 40;
 const SIZE: [usize; 2] = [580, 330];
-/// Of the sectors.
-const COLORS: [u32; 6] =
-    [0x00c0_8040, 0x00c0_70f0, 0x0060_e060, 0x0060_a0ff, 0x0090_9090, 0x00f0_5050];
+/// `STARMA0` and so on: six sectors in four sizes, the largest first.
+const SECTORS: usize = 6;
+const SIZES: usize = 4;
+/// Rings for all sizes: around the star where one is, and the chosen one.
+const HERE: usize = 48;
+const CHOSEN: usize = 52;
+const PICTURES: usize = 88;
+/// The middle of a picture.
+const MIDDLE: usize = 7;
+/// How far from a star the mouse may be.
+const REACH: usize = 12;
+/// How long a picture of the flash is seen.
+const FLASH_STEP: f32 = 0.08;
+const FLASHES: usize = 10;
+
+/// From `STARMAP.LIB`.
+pub struct Stars {
+    stars: Vec<Sprite>,
+    flash: Vec<Sprite>,
+}
+
+impl Stars {
+    pub fn open(game: &Path, palette: &Palette) -> Result<Self> {
+        let archive = open_archive(game, "STARMAP.LIB")?;
+        let star = |i| sprite(&archive, &format!("STARMA{i}.NGB"));
+        let flash = |i| {
+            let mut picture = sprite(&archive, &format!("JBOOM{i:02}.NGB"))?;
+            // The stars shine through what is black.
+            let black = |index: &mut u8| palette.color(*index) == [0; 3];
+            picture.pixels.iter_mut().for_each(|pixel| {
+                pixel.take_if(black);
+            });
+            anyhow::Ok(picture)
+        };
+        Ok(Self {
+            stars: (0..PICTURES).map(star).collect::<Result<_>>()?,
+            flash: (1..=FLASHES).map(flash).collect::<Result<_>>()?,
+        })
+    }
+
+    /// The flash some seconds after a jump.
+    pub fn flash(&self, frame: &mut Frame, age: f32, palette: &Palette) {
+        let picture = self.flash.get((age / FLASH_STEP) as usize);
+        if let Some(picture) = picture {
+            paint(frame, picture, palette);
+        }
+    }
+}
 
 pub struct Chart {
     pub cursor: usize,
     /// Where each system is on the screen.
     places: Vec<[usize; 2]>,
+    /// The nearest ones are the largest.
+    sizes: Vec<usize>,
 }
 
 impl Chart {
@@ -30,6 +83,12 @@ impl Chart {
             (low, values.max().unwrap_or(0).max(low + 1))
         };
         let bounds = [bound(0), bound(1)];
+        let (low, high) = bound(2);
+        let steps = SIZES.cast_signed() - 1;
+        let size = |system: &System| {
+            let depth = (system.position[2] - low) as isize * steps / (high - low) as isize;
+            depth.unsigned_abs().min(SIZES - 1)
+        };
         let place = |position: [i32; 3]| {
             std::array::from_fn(|axis| {
                 let (low, high) = bounds[axis];
@@ -38,7 +97,18 @@ impl Chart {
             })
         };
         let places = systems.iter().map(|system| place(system.position)).collect();
-        Self { cursor: campaign.flight.system, places }
+        let sizes = systems.iter().map(size).collect();
+        Self { cursor: campaign.flight.system, places, sizes }
+    }
+
+    /// The star under the mouse.
+    pub fn at(&self, mouse: [usize; 2]) -> Option<usize> {
+        let away = |place: &[usize; 2]| {
+            let [x, y] = [0, 1].map(|axis| place[axis].abs_diff(mouse[axis]));
+            (x.max(y) <= REACH).then_some(x * x + y * y)
+        };
+        let near = self.places.iter().enumerate().filter_map(|(i, at)| Some((away(at)?, i)));
+        near.min().map(|(_, i)| i)
     }
 
     /// Moves to the nearest system in a direction.
@@ -62,24 +132,36 @@ impl Chart {
         }
     }
 
-    pub fn draw(&self, frame: &mut Frame, [small, large]: [&Font; 2], campaign: &Campaign) {
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        [small, large]: [&Font; 2],
+        (stars, palette): (&Stars, &Palette),
+        campaign: &Campaign,
+    ) {
         frame.pixels.fill(0x0004_0810);
         centered(frame, large, 8, GREEN, "STAR MAP");
         let here = campaign.flight.system;
-        for (i, (system, &[x, y])) in campaign.map.systems.iter().zip(&self.places).enumerate() {
-            let color = COLORS[usize::from(system.sector) % COLORS.len()];
-            let size = if system.planets.is_empty() { 1 } else { 3 };
-            square(frame, [x, y], size, if campaign.left[i] > 0 { WHITE } else { color });
+        let mut show = |picture: usize, i: usize| {
+            let place = self.places[i].map(|side| side.saturating_sub(MIDDLE));
+            paint_at(frame, &stars.stars[picture + self.sizes[i]], place, palette);
+        };
+        // The nearest ones last, in front.
+        let mut order: Vec<_> = (0..self.places.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(self.sizes[i]));
+        for i in order {
+            let sector = usize::from(campaign.map.systems[i].sector) % SECTORS;
+            show(sector * SIZES, i);
         }
-        cross(frame, self.places[here], GREEN);
-        frame_around(frame, self.places[self.cursor], WHITE);
+        show(HERE, here);
+        show(CHOSEN, self.cursor);
 
         let system = &campaign.map.systems[self.cursor];
         let clans: Vec<_> =
             system.clans.iter().map(|&clan| names::CLAN_NAMES[usize::from(clan)]).collect();
         let clans = if clans.is_empty() { "NOBODY".to_owned() } else { clans.join(", ") };
         let jump = match campaign.can_jump(self.cursor) {
-            Ok(cost) => format!("ENTER: JUMP FOR {cost} OF {} FUEL", campaign.fuel()),
+            Ok(cost) => format!("ENTER OR CLICK: JUMP FOR {cost} OF {} FUEL", campaign.fuel()),
             Err(NoJump::Here) => "YOU ARE HERE".to_owned(),
             Err(NoJump::NoJumper) => "YOU NEED A JUMPER".to_owned(),
             Err(NoJump::NoLargeJumper) => "YOU NEED THE LARGE JUMPER".to_owned(),
@@ -95,7 +177,7 @@ impl Chart {
             ),
             format!("PLANETS: {}   CLANS: {clans}", system.planets.len()),
             jump,
-            "ARROWS: CHOOSE   ESC: BACK".to_owned(),
+            "ARROWS, MOUSE: CHOOSE   ESC: BACK".to_owned(),
         ];
         for (i, line) in lines.iter().enumerate() {
             let color = if i == 2 { GREEN } else { WHITE };
@@ -104,37 +186,17 @@ impl Chart {
     }
 }
 
-fn square(frame: &mut Frame, [x, y]: [usize; 2], size: usize, color: u32) {
-    for i in 0..size * size {
-        put(frame, [x + i % size, y + i / size], color);
-    }
-}
-
-fn cross(frame: &mut Frame, [x, y]: [usize; 2], color: u32) {
-    for i in 4..10 {
-        for at in [[x + i, y + 1], [x - i, y + 1], [x + 1, y + i], [x + 1, y - i]] {
-            put(frame, at, color);
-        }
-    }
-}
-
-fn frame_around(frame: &mut Frame, [x, y]: [usize; 2], color: u32) {
-    for i in 0..=12 {
-        for at in [[x + i - 5, y - 5], [x + i - 5, y + 7], [x - 5, y + i - 5], [x + 7, y + i - 5]] {
-            put(frame, at, color);
-        }
-    }
-}
-
-fn put(frame: &mut Frame, at: [usize; 2], color: u32) {
-    if at[0] < SCREEN[0] && at[1] < SCREEN[1] {
-        fill(frame, at, color);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mouse_finds_stars() {
+        let chart = Chart { cursor: 0, places: vec![[50, 50], [60, 50]], sizes: vec![0, 3] };
+        assert_eq!(chart.at([54, 52]), Some(0));
+        assert_eq!(chart.at([57, 50]), Some(1));
+        assert_eq!(chart.at([90, 50]), None);
+    }
 
     #[test]
     fn all_systems_can_be_reached_with_arrows() {

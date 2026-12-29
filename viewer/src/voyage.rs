@@ -13,7 +13,7 @@ use crate::render::Frame;
 use crate::session::{Session, seed};
 use crate::sky::Sky;
 use crate::speech::Speech;
-use crate::starchart::Chart;
+use crate::starchart::{Chart, Stars};
 use crate::terminal::Terminal;
 use anyhow::{Context, Result};
 use computer::Use;
@@ -157,6 +157,10 @@ pub struct Voyage {
     cockpit: Cockpit,
     faces: Faces,
     speaker: Option<Speaker>,
+    stars: Stars,
+    /// Seconds since the last jump, as long as its flash is seen.
+    flash: Option<f32>,
+    pointer: Option<[usize; 2]>,
     /// What the last pilot said.
     heard: String,
     small: Font,
@@ -189,6 +193,7 @@ impl Voyage {
     pub fn open(folder: &Path, session: &Session) -> Result<Self> {
         let scenes = read_scenes(folder)?;
         let sky = Sky::open(folder)?;
+        let stars = Stars::open(folder, sky.palette())?;
         let mut voyage = Self {
             state: State { campaign: Campaign::new(seed(), scenes.clone()), stay: None },
             folder: folder.to_owned(),
@@ -200,6 +205,9 @@ impl Voyage {
             page: None,
             faces: Faces::open(folder)?,
             speaker: None,
+            stars,
+            flash: None,
+            pointer: None,
             heard: String::new(),
             terminal: Terminal::open(folder, &session.library)?,
             displays: Displays::default(),
@@ -321,6 +329,7 @@ impl Voyage {
             *left -= seconds;
         }
         self.messages.retain(|(_, left)| *left > 0.0);
+        self.flash = self.flash.map(|age| age + seconds).filter(|age| *age < 1.0);
         self.speaker.take_if(|speaker| !speaker.advance(seconds));
         if self.has_page() || !self.is_in_space() {
             return Ok(());
@@ -581,6 +590,7 @@ impl Voyage {
                 self.page = None;
                 self.sounds.extend([("JUMP1.WAV", 0.8), voice::JUMP]);
                 self.enter_system()?;
+                self.flash = Some(0.0);
                 let name = names::system(&self.state.campaign.map, system);
                 self.say(format!("SYSTEM {name}"));
             }
@@ -614,6 +624,9 @@ impl Voyage {
     pub fn draw_space(&self, frame: &mut Frame) {
         let flight = &self.state.campaign.flight;
         self.sky.draw(frame, flight, self.displays.back);
+        if let Some(age) = self.flash {
+            self.stars.flash(frame, age, self.cockpit.palette());
+        }
         self.cockpit.draw(frame, &self.state.campaign.map, flight, self.displays);
         if let Some(speaker) = &self.speaker {
             self.faces.draw(frame, speaker, &self.small, self.cockpit.palette());
@@ -635,7 +648,8 @@ impl Voyage {
                 return;
             }
             Some(Page::Chart(chart)) => {
-                chart.draw(frame, [&self.small, &self.large], campaign);
+                let pictures = (&self.stars, self.cockpit.palette());
+                chart.draw(frame, [&self.small, &self.large], pictures, campaign);
                 return;
             }
             Some(Page::Computer(computer)) => {
