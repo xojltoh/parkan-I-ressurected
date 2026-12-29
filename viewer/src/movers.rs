@@ -1,0 +1,298 @@
+//! Doors and lifts.
+
+use crate::render::{Point, cross, dot, subtract};
+use parkan_formats::level::{Level, Polygon};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// `kind` of a wall that is half of a double door.
+const HALF_DOOR: i16 = 2;
+
+// Doors and lifts work by themselves here; in the game some need a button.
+const REACH: f32 = 260.0;
+/// Doors opened or closed per second, and trips of a lift.
+const DOOR_SPEED: f32 = 1.5;
+const LIFT_SPEED: f32 = 0.4;
+/// How far the feet may be from a lift to stand on it.
+const CONTACT: f32 = 24.0;
+
+pub struct Mover {
+    pub center: Point,
+    /// From 0, a closed door or a raised lift, to 1.
+    pub open: f32,
+    lift: Option<Lift>,
+}
+
+struct Lift {
+    low: f32,
+    high: f32,
+    half_size: [f32; 2],
+    target: f32,
+    /// The player has not left since the lift last departed.
+    boarded: bool,
+}
+
+/// How a polygon belongs to a mover.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slide {
+    pub mover: usize,
+    /// Where it starts, compared to the level file.
+    pub start: Point,
+    /// How far it goes from there.
+    pub distance: Point,
+}
+
+impl Mover {
+    #[cfg(test)]
+    pub fn door(center: Point) -> Self {
+        Self { center, open: 0.0, lift: None }
+    }
+
+    /// Reacts to a player whose feet are at a place.
+    pub fn update(&mut self, feet: Point, seconds: f32) {
+        let away = subtract(feet, self.center);
+        let near = away[0].hypot(away[1]) < REACH;
+        let (target, speed) = match &mut self.lift {
+            None => {
+                let near = near && away[2].abs() < REACH;
+                (f32::from(u8::from(near)), DOOR_SPEED)
+            }
+            Some(lift) => {
+                lift.choose_target(feet[2], away, near, self.open);
+                (lift.target, LIFT_SPEED)
+            }
+        };
+        let step = speed * seconds;
+        self.open += (target - self.open).clamp(-step, step);
+    }
+}
+
+impl Lift {
+    fn choose_target(&mut self, feet: f32, away: Point, near: bool, open: f32) {
+        let inside = (0..2).all(|i| away[i].abs() < self.half_size[i]);
+        let floor = self.high + (self.low - self.high) * open;
+        if inside && (feet - floor).abs() < CONTACT {
+            if !self.boarded {
+                self.target = if open < 0.5 { 1.0 } else { 0.0 };
+            }
+            self.boarded = true;
+            return;
+        }
+        // Not when contact is lost for a moment.
+        self.boarded &= inside;
+        if inside {
+            // Do not crush who is below.
+            self.target = if feet < floor { 0.0 } else { self.target };
+        } else if near && feet > self.low - REACH && feet < self.high + REACH {
+            let lower = (feet - self.low).abs() < (feet - self.high).abs();
+            self.target = f32::from(u8::from(lower));
+        }
+    }
+}
+
+/// Finds doors and lifts, and which polygons, by their number in the level,
+/// move with them.
+pub fn find(level: &Level) -> (Vec<Mover>, HashMap<usize, Slide>) {
+    let mut movers = Vec::new();
+    let mut slides = HashMap::new();
+    let mut doors: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, wall) in level.walls.iter().enumerate() {
+        if let Some(door) = wall.door {
+            doors.entry(door).or_default().push(i);
+        }
+    }
+    for walls in doors.values() {
+        add_door(level, walls, movers.len(), &mut slides);
+        let (low, size) = bounds(level, walls);
+        let center = std::array::from_fn(|i| low[i] + size[i] / 2.0);
+        movers.push(Mover { center, open: 0.0, lift: None });
+    }
+    for (i, floor) in level.floors.iter().enumerate() {
+        if let Some([low, high]) = floor.lift {
+            let platform = level.walls.len() + i;
+            let (corner, size) = bounds(level, &[platform]);
+            let slide = Slide {
+                mover: movers.len(),
+                start: [0.0, 0.0, high - corner[2]],
+                distance: [0.0, 0.0, low - high],
+            };
+            slides.extend(lift_parts(level, platform).into_iter().map(|part| (part, slide)));
+            let half_size = [size[0] / 2.0, size[1] / 2.0];
+            let center = [corner[0] + half_size[0], corner[1] + half_size[1], high];
+            let lift = Lift { low, high, half_size, target: 0.0, boarded: false };
+            movers.push(Mover { center, open: 0.0, lift: Some(lift) });
+        }
+    }
+    (movers, slides)
+}
+
+fn add_door(level: &Level, walls: &[usize], mover: usize, slides: &mut HashMap<usize, Slide>) {
+    let (low, size) = bounds(level, walls);
+    // The door's front spans this axis and the height.
+    let across = usize::from(size[1] > size[0]);
+    let middle = low[across] + size[across] / 2.0;
+    let double = walls.iter().any(|&i| level.walls[i].kind == HALF_DOOR);
+    // Only the edge that shows when a door opens is modelled. Doors move
+    // away from it, or up if there is none.
+    let edge = walls.iter().find_map(|&i| {
+        let normal = normal(level.positions(&level.walls[i]));
+        let axis = (0..3).find(|&axis| axis != 1 - across && normal[axis].abs() > 0.9)?;
+        let mut distance = [0.0; 3];
+        distance[axis] = -size[axis] * normal[axis].signum();
+        Some(distance)
+    });
+    for &i in walls {
+        let distance = if double {
+            let corners = level.positions(&level.walls[i]);
+            let place = corners.iter().map(|c| c[across]).sum::<f32>() / 4.0 - middle;
+            // The edges in the middle face the other half.
+            let toward = if place.abs() < 1.0 { -normal(corners)[across] } else { place };
+            let mut distance = [0.0; 3];
+            distance[across] = size[across] / 2.0 * toward.signum();
+            distance
+        } else {
+            edge.unwrap_or([0.0, 0.0, size[2]])
+        };
+        slides.insert(i, Slide { mover, start: [0.0; 3], distance });
+    }
+}
+
+/// The platform, its sides and its bottom, which share corners.
+fn lift_parts(level: &Level, platform: usize) -> Vec<usize> {
+    let polygons: Vec<_> = level.polygons().collect();
+    let vertices = |polygon: &Polygon| polygon.corners.map(|corner| corner.vertex);
+    let mut known: HashSet<_> = vertices(polygons[platform]).into();
+    let mut parts = vec![platform];
+    for sides in [true, false] {
+        let found: Vec<_> = (0..polygons.len())
+            .filter(|i| {
+                let part =
+                    if sides { polygons[*i].is_lift_side() } else { polygons[*i].is_lift_bottom() };
+                part && (*i < level.walls.len()) == sides
+                    && vertices(polygons[*i]).iter().any(|vertex| known.contains(vertex))
+            })
+            .collect();
+        known.extend(found.iter().flat_map(|&i| vertices(polygons[i])));
+        parts.extend(found);
+    }
+    parts
+}
+
+/// Lowest corner and size of the box around polygons.
+fn bounds(level: &Level, polygons: &[usize]) -> (Point, Point) {
+    let all: Vec<_> = level.polygons().collect();
+    let corners: Vec<_> = polygons.iter().flat_map(|&i| level.positions(all[i])).collect();
+    let bound = |pick: fn(f32, f32) -> f32| -> Point {
+        std::array::from_fn(|i| corners.iter().map(|c| c[i]).reduce(pick).unwrap_or(0.0))
+    };
+    let low = bound(f32::min);
+    (low, subtract(bound(f32::max), low))
+}
+
+/// Direction the front of a polygon faces, of length 1.
+pub fn normal([a, b, c, d]: [Point; 4]) -> Point {
+    let normal = cross(subtract(c, a), subtract(d, b));
+    let length = dot(normal, normal).sqrt().max(f32::MIN_POSITIVE);
+    normal.map(|v| v / length)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parkan_formats::level::Corner;
+
+    fn polygon(vertices: &mut Vec<Point>, corners: [Point; 4], kind: i16) -> Polygon {
+        let corners = corners.map(|corner| {
+            let known = vertices
+                .iter()
+                .position(|v| dot(subtract(*v, corner), subtract(*v, corner)) < 0.01);
+            let vertex = known.unwrap_or(vertices.len());
+            if known.is_none() {
+                vertices.push(corner);
+            }
+            Corner { vertex, ..Corner::default() }
+        });
+        Polygon { corners, kind, ..Polygon::default() }
+    }
+
+    fn slides(kind: i16, walls: &[[Point; 4]]) -> Vec<Point> {
+        let mut level = Level::default();
+        for &corners in walls {
+            let wall = polygon(&mut level.vertices, corners, kind);
+            level.walls.push(Polygon { door: Some(3), ..wall });
+        }
+        let (movers, slides) = find(&level);
+        assert_eq!(movers.len(), 1);
+        (0..walls.len()).map(|i| slides[&i].distance).collect()
+    }
+
+    #[test]
+    fn doors_slide_away_from_their_edge() {
+        // Seen from the front, its right edge is modelled.
+        let front = [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 0.0, 200.0], [0.0, 0.0, 200.0]];
+        let edge =
+            [[100.0, 0.0, 0.0], [100.0, 10.0, 0.0], [100.0, 10.0, 200.0], [100.0, 0.0, 200.0]];
+        assert_eq!(slides(1, &[front, edge]), [[-100.0, 0.0, 0.0]; 2]);
+        assert_eq!(slides(60, &[front]), [[0.0, 0.0, 200.0]]);
+        let right = front.map(|[x, y, z]| [x + 100.0, y, z]);
+        assert_eq!(
+            slides(HALF_DOOR, &[front, right, edge]),
+            [[-100.0, 0.0, 0.0], [100.0, 0.0, 0.0], [-100.0, 0.0, 0.0]]
+        );
+    }
+
+    #[test]
+    fn doors_open_nearby() {
+        let mut door = Mover::door([0.0; 3]);
+        door.update([500.0, 0.0, 0.0], 1.0);
+        assert!(door.open < 1e-6);
+        door.update([100.0, 0.0, 0.0], 1.0);
+        assert!((door.open - 1.0).abs() < 1e-6);
+        door.update([100.0, 0.0, 900.0], 1.0);
+        assert!(door.open < 1e-6);
+    }
+
+    /// A platform at 90 that goes from 0 to 100, with a side, a bottom and
+    /// the pit below.
+    fn lift() -> Level {
+        let square = |z| [[0.0, 0.0, z], [50.0, 0.0, z], [50.0, 50.0, z], [0.0, 50.0, z]];
+        let side = [[0.0, 0.0, 80.0], [50.0, 0.0, 80.0], [50.0, 0.0, 90.0], [0.0, 0.0, 90.0]];
+        let mut level = Level::default();
+        let side = polygon(&mut level.vertices, side, 4);
+        level.walls.push(side);
+        for (z, kind, lift) in [(90.0, 11, Some([0.0, 100.0])), (80.0, 35, None), (-9.0, 35, None)]
+        {
+            let floor = polygon(&mut level.vertices, square(z), kind);
+            level.floors.push(Polygon { lift, ..floor });
+        }
+        level
+    }
+
+    #[test]
+    fn lifts_consist_of_connected_parts() {
+        let (movers, slides) = find(&lift());
+        assert_eq!(movers.len(), 1);
+        let mut parts: Vec<_> = slides.keys().copied().collect();
+        parts.sort_unstable();
+        assert_eq!(parts, [0, 1, 2]);
+        assert_eq!(slides[&1].start, [0.0, 0.0, 10.0]);
+        assert_eq!(slides[&1].distance, [0.0, 0.0, -100.0]);
+    }
+
+    #[test]
+    fn lifts_carry_and_come_when_called() {
+        let (mut movers, _) = find(&lift());
+        let lift = &mut movers[0];
+        let mut stay = |place: Point| {
+            for _ in 0..40 {
+                lift.update(place, 0.1);
+            }
+            lift.open
+        };
+        assert!(stay([200.0, 0.0, 0.0]) > 0.99, "called down");
+        assert!(stay([25.0, 25.0, 0.0]) < 0.01, "carries up");
+        assert!(stay([25.0, 25.0, 100.0]) < 0.01, "stays until left");
+        assert!(stay([200.0, 0.0, 100.0]) < 0.01, "waits above");
+        assert!(stay([900.0, 0.0, 0.0]) < 0.01, "too far to call");
+        assert!(stay([25.0, 25.0, -9.0]) < 0.01, "does not crush");
+    }
+}

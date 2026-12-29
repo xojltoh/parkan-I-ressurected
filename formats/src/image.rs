@@ -26,9 +26,7 @@ impl Palette {
         let at = usize::from(index) * 3;
         [self.rgb[at], self.rgb[at + 1], self.rgb[at + 2]]
     }
-}
 
-impl Palette {
     /// Reads 256 blue-green-red-unused entries; `PAL.PAL` has more after them.
     pub fn parse(data: &[u8]) -> Result<Self> {
         let colors = data.get(..1024).context("truncated palette")?;

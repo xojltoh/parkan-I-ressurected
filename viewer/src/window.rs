@@ -2,7 +2,9 @@
 
 use crate::render::{Camera, Frame};
 use crate::scene::{Library, Scene};
+use crate::walk::{EYE_HEIGHT, Walker};
 use anyhow::{Context, Result, anyhow, ensure};
+use parkan_formats::world::World;
 use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -15,8 +17,8 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 /// Units per second.
-const SPEED: f32 = 400.0;
-const FAST: f32 = 4.0;
+const SPEED: f32 = 450.0;
+const FAST: f32 = 2.0;
 /// Radians per unit of mouse movement.
 const SENSITIVITY: f32 = 0.0025;
 /// Taller windows are rendered at half resolution, then a third, and so on.
@@ -28,9 +30,14 @@ struct App {
     library: Library,
     names: Vec<String>,
     level: usize,
+    /// The world the level is part of, and its number there.
+    world: Option<(World, usize)>,
     scene: Scene,
     camera: Camera,
     bright: bool,
+    /// Nothing when flying.
+    walker: Option<Walker>,
+    started: Instant,
     keys: HashSet<KeyCode>,
     frame: Frame,
     last: Instant,
@@ -41,21 +48,27 @@ struct App {
 pub fn run(library: Library, level: Option<&str>) -> Result<()> {
     let names = library.level_names();
     ensure!(!names.is_empty(), "the game has no levels");
-    let level = match level {
-        Some(name) => names
-            .iter()
-            .position(|n| n.eq_ignore_ascii_case(name))
-            .with_context(|| format!("no level {name}; there are: {}", names.join(" ")))?,
-        None => 0,
+    // The first station of the game.
+    let name = level.unwrap_or("LAB1");
+    let (name, world) = match library.world(name)? {
+        Some(world) => {
+            let first = world.zones.first().context("the world is empty")?.level.clone();
+            (first, Some((world, 0)))
+        }
+        None => (name.to_owned(), library.world_of(name)?),
     };
+    let level = position(&names, &name)?;
     let (scene, camera) = library.load(&names[level])?;
     let mut app = App {
         library,
         names,
         level,
+        world,
         scene,
         camera,
         bright: false,
+        walker: Some(Walker::new(&camera)),
+        started: Instant::now(),
         keys: HashSet::new(),
         frame: Frame::new(0, 0),
         last: Instant::now(),
@@ -64,6 +77,11 @@ pub fn run(library: Library, level: Option<&str>) -> Result<()> {
     };
     EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
+}
+
+fn position(names: &[String], name: &str) -> Result<usize> {
+    let found = names.iter().position(|n| n.eq_ignore_ascii_case(name));
+    found.with_context(|| format!("no level {name}; there are: {}", names.join(" ")))
 }
 
 impl App {
@@ -88,16 +106,40 @@ impl App {
         format!("Parkan - level {}", self.names[self.level])
     }
 
+    /// Shows the next or an earlier level in the order of their names.
     fn change_level(&mut self, step: usize) -> Result<()> {
-        self.level = (self.level + step) % self.names.len();
-        (self.scene, self.camera) = self.library.load(&self.names[self.level])?;
+        let level = (self.level + step) % self.names.len();
+        self.world = self.library.world_of(&self.names[level])?;
+        self.open_level(level, None)
+    }
+
+    fn open_level(&mut self, level: usize, gate: Option<usize>) -> Result<()> {
+        let (scene, start) = self.library.load(&self.names[level])?;
+        self.camera = gate.and_then(|gate| scene.arrival(gate)).unwrap_or(start);
+        (self.level, self.scene) = (level, scene);
+        self.walker = self.walker.as_ref().map(|_| Walker::new(&self.camera));
         if let Some(surface) = &self.surface {
             surface.window().set_title(&self.title());
         }
         Ok(())
     }
 
-    fn fly(&mut self) {
+    /// Goes to the next level if the player walks into a gate.
+    fn pass_gate(&mut self) -> Result<()> {
+        let (Some(walker), Some((world, zone))) = (&self.walker, &mut self.world) else {
+            return Ok(());
+        };
+        let Some(gate) = self.scene.departure(self.camera.position, walker.feet) else {
+            return Ok(());
+        };
+        let Some(&link) = world.zones[*zone].gates.get(gate) else { return Ok(()) };
+        let next = world.zones.get(link.zone).context("a gate leads nowhere")?;
+        *zone = link.zone;
+        let level = position(&self.names, &next.level)?;
+        self.open_level(level, Some(link.gate))
+    }
+
+    fn advance(&mut self) {
         // A long pause, such as loading, must not turn into a jump.
         let seconds = self.last.elapsed().as_secs_f32().min(0.1);
         self.last = Instant::now();
@@ -107,7 +149,25 @@ impl App {
         let ahead = held(KeyCode::KeyW) - held(KeyCode::KeyS);
         let aside = held(KeyCode::KeyD) - held(KeyCode::KeyA);
         let up = held(KeyCode::Space) - held(KeyCode::KeyC);
-        let (forward, right) = (self.camera.forward(), self.camera.right());
+        let right = self.camera.right();
+        let [x, y, eye] = self.camera.position;
+        let feet = self.walker.as_ref().map_or(eye - EYE_HEIGHT, |walker| walker.feet);
+        for mover in &mut self.scene.movers {
+            mover.update([x, y, feet], seconds);
+        }
+        if let Some(walker) = &mut self.walker {
+            // Diagonal steps are not longer.
+            let scale = step / ahead.hypot(aside).max(1.0);
+            let (sin, cos) = self.camera.yaw.sin_cos();
+            let step = [
+                (cos * ahead + right[0] * aside) * scale,
+                (sin * ahead + right[1] * aside) * scale,
+            ];
+            let jump = self.keys.contains(&KeyCode::Space);
+            walker.walk(&mut self.camera, &self.scene, step, jump, seconds);
+            return;
+        }
+        let forward = self.camera.forward();
         for (i, value) in self.camera.position.iter_mut().enumerate() {
             *value += (forward[i] * ahead + right[i] * aside) * step;
         }
@@ -115,7 +175,8 @@ impl App {
     }
 
     fn redraw(&mut self) -> Result<()> {
-        self.fly();
+        self.advance();
+        self.pass_gate()?;
         let Some(surface) = &mut self.surface else { return Ok(()) };
         let size = surface.window().inner_size();
         let (Some(width), Some(height)) =
@@ -128,7 +189,8 @@ impl App {
         if (self.frame.width, self.frame.height) != (w, h) {
             self.frame = Frame::new(w, h);
         }
-        self.frame.draw(&self.scene, &self.camera, f32::from(u8::from(self.bright)));
+        let seconds = self.started.elapsed().as_secs_f32();
+        self.frame.draw(&self.scene, &self.camera, f32::from(u8::from(self.bright)), seconds);
 
         surface.resize(width, height).map_err(|e| anyhow!("{e}"))?;
         let mut buffer = surface.buffer_mut().map_err(|e| anyhow!("{e}"))?;
@@ -186,6 +248,13 @@ impl ApplicationHandler for App {
                         }
                         KeyCode::PageDown => self.change_level(1),
                         KeyCode::PageUp => self.change_level(self.names.len() - 1),
+                        KeyCode::KeyF => {
+                            self.walker = match self.walker {
+                                Some(_) => None,
+                                None => Some(Walker::new(&self.camera)),
+                            };
+                            Ok(())
+                        }
                         KeyCode::KeyL => {
                             self.bright = !self.bright;
                             Ok(())

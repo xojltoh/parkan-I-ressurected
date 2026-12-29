@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use parkan_formats::archive::Archive;
 use parkan_formats::image::{self, Palette};
+use parkan_formats::sprite::{self, Sprite};
 use std::path::Path;
 use std::{env, fs};
 
@@ -11,7 +12,7 @@ Usage:
   parkan-data list ARCHIVE...           list entries
   parkan-data test ARCHIVE...           unpack every entry without saving it
   parkan-data extract ARCHIVE DIR       unpack every entry into DIR
-  parkan-data png ARCHIVE PALETTE DIR   save textures and bitmaps as PNG;
+  parkan-data png ARCHIVE PALETTE DIR   save images and sprites as PNG;
                                         PALETTE is an extracted .PAL or .COL";
 
 fn main() -> Result<()> {
@@ -73,16 +74,22 @@ fn export(file: &str, palette: &str, dir: &Path) -> Result<()> {
     let mut count = 0;
     for entry in archive.entries() {
         let data = archive.read(entry)?;
-        let image = if image::is_texture(&data) {
-            image::parse_texture(&data).map(|mut levels| levels.swap_remove(0))
-        } else if Path::new(&entry.name).extension().is_some_and(|ext| ext == "DIB") {
-            image::parse_bitmap(&data)
+        let extension = Path::new(&entry.name).extension().and_then(|ext| ext.to_str());
+        let mut png = Vec::new();
+        let result = if image::is_texture(&data) {
+            image::parse_texture(&data).and_then(|levels| levels[0].write_png(&palette, &mut png))
+        } else if sprite::is_sprite(&data) {
+            Sprite::parse(&data).and_then(|sprite| sprite.write_png(&palette, &mut png))
+        } else if matches!(extension, Some("DIB" | "NGB")) {
+            image::parse_bitmap(&data).and_then(|image| image.write_png(&palette, &mut png))
         } else {
             continue;
-        }
-        .with_context(|| format!("decode {}", entry.name))?;
+        };
+        result.with_context(|| format!("decode {}", entry.name))?;
         let path = dir.join(format!("{}.png", entry.name));
-        image.write_png(&palette, fs::File::create_new(&path)?)?;
+        let mut out =
+            fs::File::create_new(&path).with_context(|| format!("create {}", path.display()))?;
+        std::io::Write::write_all(&mut out, &png)?;
         count += 1;
     }
     println!("{count} images");

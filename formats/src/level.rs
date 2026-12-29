@@ -1,9 +1,19 @@
 //! Indoor level geometry: `*.BIN` entries of `BIN.LIB`.
 
 use anyhow::{Context, Result, bail, ensure};
+use std::ops::RangeInclusive;
+
+/// Kinds of walls that lead to another level.
+const GATES: RangeInclusive<i16> = 50..=59;
+const LIFT_SIDE: i16 = 4;
+/// Kinds of floors that are the top of a lift.
+const LIFTS: RangeInclusive<i16> = 10..=29;
+const LIFT_BOTTOM: i16 = 35;
+/// The game's own units in one unit of the vertices.
+const FINE_UNITS: f32 = 70.0;
 
 /// Units are centimetres or close to it; the third axis points up.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Level {
     pub vertices: Vec<[f32; 3]>,
     pub walls: Vec<Polygon>,
@@ -23,7 +33,7 @@ pub struct Object {
 }
 
 /// A flat quadrilateral, or a triangle if the last two corners coincide.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Polygon {
     pub corners: [Corner; 4],
     /// Entry of `TEXTURES.LIB`.
@@ -33,6 +43,12 @@ pub struct Polygon {
     pub kind: i16,
     /// Rooms it belongs to; two if it separates them.
     pub zones: [Option<u8>; 2],
+    /// The door it is part of, if it is a wall.
+    pub door: Option<usize>,
+    /// The number of the gate to another level that this wall is.
+    pub gate: Option<usize>,
+    /// Lowest and highest position, if it is the platform of a lift.
+    pub lift: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -49,8 +65,25 @@ impl Level {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut input = Reader(data);
         let vertices: Vec<_> = input.list("vertex", Reader::point)?;
-        let walls = input.list("wall", |input| Polygon::parse::<6>(input, vertices.len()))?;
-        let floors = input.list("floor", |input| Polygon::parse::<20>(input, vertices.len()))?;
+        let walls = input.list("wall", |input| {
+            let (mut wall, [door, ..]) = Polygon::parse::<3>(input, vertices.len())?;
+            wall.door = usize::try_from(door).ok();
+            if GATES.contains(&wall.kind) {
+                wall.gate = usize::try_from(wall.kind - GATES.start()).ok();
+            }
+            Ok(wall)
+        })?;
+        let floors = input.list("floor", |input| {
+            let (mut floor, extra) = Polygon::parse::<10>(input, vertices.len())?;
+            if LIFTS.contains(&floor.kind) {
+                let [_, _, a, b, c, d, ..] = extra.map(i16::to_le_bytes);
+                let range =
+                    [[a, b], [c, d]].map(|half| f32::from_le_bytes(join(half)) / FINE_UNITS);
+                ensure!(range[0] <= range[1], "invalid lift from {} to {}", range[0], range[1]);
+                floor.lift = Some(range);
+            }
+            Ok(floor)
+        })?;
         let objects = input.list("object", Object::parse)?;
         // Room records hold nothing but leftovers of the editor's memory.
         let zones = input.list("room", Reader::bytes::<20>)?.len();
@@ -66,6 +99,10 @@ impl Level {
     pub fn polygons(&self) -> impl Iterator<Item = &Polygon> {
         self.walls.iter().chain(&self.floors)
     }
+
+    pub fn positions(&self, polygon: &Polygon) -> [[f32; 3]; 4] {
+        polygon.corners.map(|corner| self.vertices[corner.vertex])
+    }
 }
 
 impl Object {
@@ -77,9 +114,25 @@ impl Object {
     }
 }
 
+fn join([[a, b], [c, d]]: [[u8; 2]; 2]) -> [u8; 4] {
+    [a, b, c, d]
+}
+
 impl Polygon {
-    /// Walls and floors differ in the number of bytes with their behavior.
-    fn parse<const EXTRA: usize>(input: &mut Reader, vertices: usize) -> Result<Self> {
+    pub fn is_lift_side(&self) -> bool {
+        self.kind == LIFT_SIDE
+    }
+
+    /// Also true for the floor of the pit under the lift.
+    pub fn is_lift_bottom(&self) -> bool {
+        self.kind == LIFT_BOTTOM
+    }
+
+    /// Walls and floors differ in the fields that describe their behavior.
+    fn parse<const EXTRA: usize>(
+        input: &mut Reader,
+        vertices: usize,
+    ) -> Result<(Self, [i16; EXTRA])> {
         let mut corners = [Corner::default(); 4];
         for corner in &mut corners {
             corner.vertex = input.count()?;
@@ -92,13 +145,16 @@ impl Polygon {
         let texture = String::from_utf8_lossy(name).into_owned();
         let kind = input.short()?;
         let zones = input.bytes::<2>()?.map(|zone| (zone < 0x80).then_some(zone));
-        input.bytes::<EXTRA>()?;
+        let mut extra = [0; EXTRA];
+        for value in &mut extra {
+            *value = input.short()?;
+        }
         for corner in &mut corners {
             // The game ignores the two values after it.
             corner.light = input.float()?.clamp(0.0, 1.0);
             input.bytes::<8>()?;
         }
-        Ok(Self { corners, texture, kind, zones })
+        Ok((Self { corners, texture, kind, zones, ..Self::default() }, extra))
     }
 }
 
@@ -157,9 +213,14 @@ mod tests {
                 data.extend([0.5_f32, 2.0].map(f32::to_le_bytes).concat());
             }
             data.extend(*b"WALL.A\0\0\0\0\0\0\0\0\0\0");
-            data.extend(5_i16.to_le_bytes());
+            data.extend(if extra == 20 { 11_i16 } else { 52 }.to_le_bytes());
             data.extend([3, 0xff]);
-            data.extend(vec![0; extra]);
+            data.extend([7, 0]);
+            let mut behavior = vec![0; extra - 2];
+            if extra == 20 {
+                behavior[2..10].copy_from_slice(&[-70.0_f32, 140.0].map(f32::to_le_bytes).concat());
+            }
+            data.extend(behavior);
             for _ in 0..4 {
                 data.extend([1.5_f32, 9.0, 9.0].map(f32::to_le_bytes).concat());
             }
@@ -176,11 +237,14 @@ mod tests {
         let level = Level::parse(&sample(2))?;
         assert_eq!(level.vertices[1], [1.0, 0.0, 0.0]);
         let polygon = &level.walls[0];
-        assert_eq!(level.floors, level.walls);
+        assert_eq!(polygon.door, Some(7));
+        assert_eq!(polygon.gate, Some(2));
+        assert_eq!(level.floors[0].lift, Some([-1.0, 2.0]));
+        assert_eq!((level.floors[0].door, level.floors[0].gate), (None, None));
         assert_eq!(level.objects, [Object { position: [1.0, 2.0, 3.0], kind: 504, zone: 2 }]);
         assert_eq!(level.zones, 4);
         assert_eq!(polygon.texture, "WALL.A");
-        assert_eq!((polygon.kind, polygon.zones), (5, [Some(3), None]));
+        assert_eq!((polygon.kind, polygon.zones), (52, [Some(3), None]));
         assert_eq!(polygon.corners[3], Corner { vertex: 2, uv: [0.5, 2.0], light: 1.0 });
         Ok(())
     }

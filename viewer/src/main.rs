@@ -3,8 +3,10 @@
 // Pixels, coordinates and colors are converted all the time here.
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
 
+mod movers;
 mod render;
 mod scene;
+mod walk;
 mod window;
 
 use anyhow::{Context, Result, bail};
@@ -17,12 +19,14 @@ const USAGE: &str = "\
 Usage: parkan-viewer GAME [LEVEL]
        parkan-viewer GAME LEVEL --shot FILE [YAW [PITCH]]
 
-GAME is the folder of an original installation. LEVEL is a name such as 01A.
+GAME is the folder of an original installation. LEVEL is a level such as 01A
+or a station such as LAB1; its levels are joined by their outer doors.
 --shot saves a picture instead of opening a window; angles are in degrees.
 
-Mouse, W A S D   look and fly      Page Up, Page Down   other level
-Space, C         up and down       Shift                faster
-L                full brightness      Escape               quit";
+Mouse, W A S D   look and move     Space                jump
+Shift            faster            F                    fly or walk
+Space, C         fly up, down      L                    full brightness
+Page Up, Down    other level       Escape               quit";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -38,7 +42,7 @@ fn main() -> Result<()> {
             };
             let camera = Camera { yaw: angle(0, start.yaw)?, pitch: angle(1, 0.0)?, ..start };
             let mut frame = Frame::new(960, 720);
-            frame.draw(&scene, &camera, 0.0);
+            frame.draw(&scene, &camera, 0.0, 0.0);
             save(&frame, Path::new(file))
         }
         _ => bail!("{USAGE}"),

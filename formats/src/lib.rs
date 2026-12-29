@@ -7,3 +7,5 @@ pub mod image;
 pub mod level;
 mod lzhuf;
 mod lzss;
+pub mod sprite;
+pub mod world;

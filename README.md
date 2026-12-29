@@ -21,12 +21,14 @@ switches between them instantly. It starts the original game on Windows.
 shared between languages and are not imported. Run `parkan-launcher --help`
 for all commands.
 
-## Level viewer
+## Walking through the levels
 
-    cargo run --release -p parkan-viewer -- "path/to/Parkan" 01
+    cargo run --release -p parkan-viewer -- "path/to/Parkan" LAB1
 
-Mouse and W A S D to fly, Page Up and Page Down for other levels, L for full
-brightness. Robots and items are not shown yet.
+Mouse, W A S D and Space to walk and jump; doors and lifts work by themselves,
+and outer doors lead on to the next level. F flies through walls, Page Up and
+Page Down show other levels, L gives full brightness. There are no robots,
+items or sound yet.
 
 ## Looking into the game files
 

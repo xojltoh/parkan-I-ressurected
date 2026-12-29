@@ -1,19 +1,65 @@
 //! A level prepared for rendering.
 
-use crate::render::{Camera, cross, dot, subtract};
+use crate::movers::{self, Mover, Slide};
+use crate::render::{Camera, Point, cross, dot, subtract};
+use crate::walk::{EYE_HEIGHT, Solid, floor_below};
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
 use parkan_formats::image::{self, Palette};
 use parkan_formats::level::Level;
+use parkan_formats::world::World;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-const EYE_HEIGHT: f32 = 110.0;
+/// The object that marks where the player starts.
+const START: i16 = 0;
+/// Robots walk between these; they are always on the floor.
+const WAYPOINTS: std::ops::RangeInclusive<i16> = 1001..=1003;
+/// How far from a gate players arrive, and how near they come to leave.
+const ARRIVAL: f32 = 110.0;
+/// A door's front may be 16 before the gate, and players are 36 wide.
+const DEPARTURE: f32 = 60.0;
 
+/// What `TOOLS.LIB/PARKAN.SCT` and `WALK3D.DLL` say about objects that are
+/// always there: kinds, size, pictures in `SYS.LIB`.
+const SPRITES: [(std::ops::RangeInclusive<i16>, f32, &[&str]); 6] = [
+    (30..=30, 256.0, &["TREE00.NGB"]),
+    (31..=31, 256.0, &["TREE10.NGB"]),
+    (32..=32, 256.0, &["TREE20.NGB"]),
+    (33..=33, 256.0, &["TREE30.NGB"]),
+    (300..=304, 64.0, LUSTRE),
+    (350..=350, 64.0, LUSTRE),
+];
+const LUSTRE: &[&str] = &["LUSTRE1.NGB", "LUSTRE2.NGB", "LUSTRE3.NGB", "LUSTRE4.NGB"];
+
+#[derive(Default)]
 pub struct Scene {
     pub surfaces: Vec<Surface>,
     pub textures: Vec<Texture>,
+    pub sprites: Vec<Sprite>,
+    pub movers: Vec<Mover>,
+    pub solids: Vec<Solid>,
+    pub gates: Vec<Gate>,
+}
+
+/// A closed door that leads to another level.
+pub struct Gate {
+    pub number: usize,
+    /// The middle of its lower edge.
+    pub center: Point,
+    /// Direction into the level.
+    pub normal: Point,
+    half_width: f32,
+}
+
+/// A square picture that always faces the camera.
+pub struct Sprite {
+    pub center: Point,
+    pub size: f32,
+    pub frames: Vec<usize>,
+    /// It adds light to what is behind it.
+    pub glow: bool,
 }
 
 pub struct Surface {
@@ -21,6 +67,7 @@ pub struct Surface {
     pub texture: usize,
     /// Texels per unit of length.
     pub texel_density: f32,
+    pub slide: Option<Slide>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -38,17 +85,22 @@ pub struct Texture {
 struct Mip {
     width: usize,
     height: usize,
-    pixels: Vec<[u8; 3]>,
+    /// `None` is transparent.
+    pixels: Vec<Option<[u8; 3]>>,
 }
 
 impl Texture {
-    fn parse(data: &[u8], palette: &Palette) -> Result<Self> {
+    fn parse(data: &[u8], palette: &Palette, transparent: Option<u8>) -> Result<Self> {
         let levels = image::parse_texture(data)?
             .into_iter()
             .map(|level| Mip {
                 width: level.width,
                 height: level.height,
-                pixels: level.pixels.iter().map(|&index| palette.color(index)).collect(),
+                pixels: level
+                    .pixels
+                    .iter()
+                    .map(|&index| (Some(index) != transparent).then(|| palette.color(index)))
+                    .collect(),
             })
             .collect();
         Ok(Self { levels })
@@ -56,11 +108,15 @@ impl Texture {
 
     #[cfg(test)]
     pub fn solid(color: [u8; 3]) -> Self {
-        Self { levels: vec![Mip { width: 1, height: 1, pixels: vec![color] }] }
+        Self { levels: vec![Mip { width: 1, height: 1, pixels: vec![Some(color)] }] }
+    }
+
+    pub fn width(&self) -> f32 {
+        self.levels[0].width as f32
     }
 
     /// The nearest texel at repeating coordinates.
-    pub fn sample(&self, u: f32, v: f32, texels_per_pixel: f32) -> [u8; 3] {
+    pub fn sample(&self, u: f32, v: f32, texels_per_pixel: f32) -> Option<[u8; 3]> {
         let level = (texels_per_pixel as usize).max(1).ilog2() as usize;
         let mip = &self.levels[level.min(self.levels.len() - 1)];
         let at = |value: f32, size: usize| {
@@ -70,8 +126,50 @@ impl Texture {
     }
 }
 
+impl Scene {
+    /// How far something is now from its place in the level file.
+    pub fn offset(&self, slide: Option<Slide>) -> Point {
+        slide.map_or([0.0; 3], |slide| {
+            let open = self.movers[slide.mover].open;
+            std::array::from_fn(|i| slide.start[i] + slide.distance[i] * open)
+        })
+    }
+
+    /// The view of a player who comes through a gate.
+    pub fn arrival(&self, gate: usize) -> Option<Camera> {
+        let gate = self.gates.iter().find(|g| g.number == gate)?;
+        let eye = [
+            gate.center[0] + gate.normal[0] * ARRIVAL,
+            gate.center[1] + gate.normal[1] * ARRIVAL,
+            gate.center[2] + EYE_HEIGHT,
+        ];
+        let position = self.stand(eye)?;
+        Some(Camera { position, yaw: gate.normal[1].atan2(gate.normal[0]), pitch: 0.0 })
+    }
+
+    /// The gate a player walks into.
+    pub fn departure(&self, position: Point, feet: f32) -> Option<usize> {
+        let at = |gate: &&Gate| {
+            let away = subtract(position, gate.center);
+            let ahead = away[0] * gate.normal[0] + away[1] * gate.normal[1];
+            let aside = away[0] * gate.normal[1] - away[1] * gate.normal[0];
+            (0.0..DEPARTURE).contains(&ahead)
+                && aside.abs() < gate.half_width
+                && (feet - gate.center[2]).abs() < EYE_HEIGHT
+        };
+        self.gates.iter().find(at).map(|gate| gate.number)
+    }
+
+    /// Puts the eye above the floor below it.
+    fn stand(&self, [x, y, z]: Point) -> Option<Point> {
+        floor_below(self, [x, y, z]).map(|floor| [x, y, floor + EYE_HEIGHT])
+    }
+}
+
 /// The game's archives needed to show levels.
 pub struct Library {
+    system: Archive,
+    worlds: Archive,
     levels: Archive,
     textures: Archive,
     palette: Palette,
@@ -82,9 +180,11 @@ impl Library {
         let system = open_archive(game, "SYS.LIB")?;
         let entry = system.find("PAL1.PAL").context("no PAL1.PAL in SYS.LIB")?;
         Ok(Self {
+            worlds: open_archive(game, "WLD.LIB")?,
             levels: open_archive(game, "BIN.LIB")?,
             textures: open_archive(game, "TEXTURES.LIB")?,
             palette: Palette::parse(&system.read(entry)?)?,
+            system,
         })
     }
 
@@ -99,23 +199,41 @@ impl Library {
         let file = format!("{name}.BIN");
         let entry = self.levels.find(&file).with_context(|| format!("no level {name}"))?;
         let level = Level::parse(&self.levels.read(entry)?).with_context(|| file)?;
-        Ok((self.build(&level)?, start(&level)))
+        let scene = self.build(&level)?;
+        let camera = start(&level, &scene);
+        Ok((scene, camera))
+    }
+
+    pub fn world(&self, name: &str) -> Result<Option<World>> {
+        let Some(entry) = self.worlds.find(&format!("{name}.WLD")) else { return Ok(None) };
+        World::parse(&self.worlds.read(entry)?).with_context(|| format!("world {name}")).map(Some)
+    }
+
+    /// The first world with a level, and the level's number there.
+    pub fn world_of(&self, level: &str) -> Result<Option<(World, usize)>> {
+        for entry in self.worlds.entries() {
+            let world = World::parse(&self.worlds.read(entry)?)
+                .with_context(|| format!("world {}", entry.name))?;
+            let zone = world.zones.iter().position(|zone| zone.level.eq_ignore_ascii_case(level));
+            if let Some(zone) = zone {
+                return Ok(Some((world, zone)));
+            }
+        }
+        Ok(None)
     }
 
     fn build(&self, level: &Level) -> Result<Scene> {
-        let mut scene = Scene { surfaces: Vec::new(), textures: Vec::new() };
         let mut known = HashMap::new();
-        for polygon in level.polygons() {
-            let texture = if let Some(&index) = known.get(&polygon.texture) {
+        let (movers, slides) = movers::find(level);
+        let mut scene = Scene { movers, ..Scene::default() };
+        for (i, polygon) in level.polygons().enumerate() {
+            let name = polygon.texture.as_str();
+            let texture = if let Some(&index) = known.get(name) {
                 index
             } else {
-                let name = &polygon.texture;
-                let entry =
-                    self.textures.find(name).with_context(|| format!("no texture {name}"))?;
-                let texture = Texture::parse(&self.textures.read(entry)?, &self.palette)
-                    .with_context(|| format!("texture {name}"))?;
+                let texture = self.texture(&self.textures, name, None)?;
                 scene.textures.push(texture);
-                known.insert(name.clone(), scene.textures.len() - 1);
+                known.insert(name, scene.textures.len() - 1);
                 scene.textures.len() - 1
             };
             let corners: Vec<_> = polygon
@@ -124,9 +242,53 @@ impl Library {
                 .map(|c| Vertex { position: level.vertices[c.vertex], uv: c.uv, light: c.light })
                 .collect();
             let texel_density = texel_density(&corners, &scene.textures[texture]);
-            scene.surfaces.push(Surface { corners, texture, texel_density });
+            let slide = slides.get(&i).copied();
+            let [a, b, c, d] = level.positions(polygon);
+            scene.solids.extend([[a, b, c], [a, c, d]].map(|corners| Solid { corners, slide }));
+            if let Some(number) = polygon.gate {
+                scene.gates.push(Gate::new(number, [a, b, c, d]));
+            }
+            scene.surfaces.push(Surface { corners, texture, texel_density, slide });
+        }
+        for (kinds, size, names) in SPRITES {
+            let objects: Vec<_> =
+                level.objects.iter().filter(|object| kinds.contains(&object.kind)).collect();
+            if objects.is_empty() {
+                continue;
+            }
+            let first = scene.textures.len();
+            for name in names {
+                scene.textures.push(self.texture(&self.system, name, Some(0))?);
+            }
+            let frames: Vec<_> = (first..scene.textures.len()).collect();
+            scene.sprites.extend(objects.iter().map(|object| {
+                let [x, y, z] = object.position;
+                let center = [x, y, z + size / 2.0];
+                Sprite { center, size, frames: frames.clone(), glow: names == LUSTRE }
+            }));
         }
         Ok(scene)
+    }
+
+    fn texture(&self, archive: &Archive, name: &str, transparent: Option<u8>) -> Result<Texture> {
+        let entry = archive.find(name).with_context(|| format!("no texture {name}"))?;
+        Texture::parse(&archive.read(entry)?, &self.palette, transparent)
+            .with_context(|| format!("texture {name}"))
+    }
+}
+
+impl Gate {
+    fn new(number: usize, corners: [Point; 4]) -> Self {
+        let bound = |axis: usize, pick: fn(f32, f32) -> f32| {
+            corners.iter().map(|c| c[axis]).reduce(pick).unwrap_or(0.0)
+        };
+        let [x, y] = [0, 1].map(|axis| [bound(axis, f32::min), bound(axis, f32::max)]);
+        Self {
+            number,
+            center: [f32::midpoint(x[0], x[1]), f32::midpoint(y[0], y[1]), bound(2, f32::min)],
+            normal: movers::normal(corners),
+            half_width: (x[1] - x[0]).hypot(y[1] - y[0]) / 2.0,
+        }
     }
 }
 
@@ -158,37 +320,25 @@ fn texel_density(corners: &[Vertex], texture: &Texture) -> f32 {
     if area > 0.0 { (uv_area * (base.width * base.height) as f32 / area).sqrt() } else { 0.0 }
 }
 
-/// A place to stand: on the largest floor with enough room above, looking
-/// where the view is longest. The game's own starting points are
-/// not known yet.
-fn start(level: &Level) -> Camera {
-    let triangles: Vec<_> = level
-        .polygons()
-        .flat_map(|polygon| {
-            let [a, b, c, d] = polygon.corners.map(|corner| level.vertices[corner.vertex]);
-            [[a, b, c], [a, c, d]]
+/// The start of the level, looking where the view is longest. Levels that are
+/// always entered from another one have none: takes a place where robots walk
+/// or a gate.
+fn start(level: &Level, scene: &Scene) -> Camera {
+    let marked = |kinds: std::ops::RangeInclusive<i16>| {
+        let objects = level.objects.iter().filter(move |object| kinds.contains(&object.kind));
+        objects.filter_map(|object| {
+            let [x, y, z] = object.position;
+            scene.stand([x, y, z + EYE_HEIGHT])
         })
-        .collect();
-    let floor = triangles
-        .iter()
-        .filter_map(|&[a, b, c]| {
-            let normal = cross(subtract(b, a), subtract(c, a));
-            let area = dot(normal, normal).sqrt();
-            let mut eye: [f32; 3] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
-            eye[2] += EYE_HEIGHT;
-            let has_room = || {
-                look(&triangles, eye, [0.0, 0.0, 1.0]).is_some_and(|distance| distance > 20.0)
-                    && look(&triangles, eye, [0.0, 0.0, -1.0])
-                        .is_some_and(|distance| distance > EYE_HEIGHT - 1.0)
-            };
-            // Floors may slope; most are flat.
-            (area > 0.0 && normal[2] > area * 0.7 && has_room()).then_some((area, eye))
-        })
-        .max_by(|a, b| a.0.total_cmp(&b.0));
-    let Some((_, position)) = floor else {
-        let position = level.vertices.first().copied().unwrap_or_default();
-        return Camera { position, yaw: 0.0, pitch: 0.0 };
     };
+    let Some(position) = marked(START..=START).chain(marked(WAYPOINTS)).next() else {
+        let nowhere = || {
+            let position = level.vertices.first().copied().unwrap_or_default();
+            Camera { position, yaw: 0.0, pitch: 0.0 }
+        };
+        return scene.gates.iter().find_map(|g| scene.arrival(g.number)).unwrap_or_else(nowhere);
+    };
+    let triangles: Vec<_> = scene.solids.iter().map(|solid| solid.corners).collect();
     let yaw = (0..16)
         .map(|i| i as f32 * std::f32::consts::TAU / 16.0)
         .max_by(|&a, &b| {
@@ -226,13 +376,15 @@ mod tests {
         let mip = |size: usize, base: u8| Mip {
             width: size,
             height: size,
-            pixels: (0..size * size).map(|i| [base + u8::try_from(i).unwrap_or(0); 3]).collect(),
+            pixels: (0..size * size)
+                .map(|i| Some([base + u8::try_from(i).unwrap_or(0); 3]))
+                .collect(),
         };
         let texture = Texture { levels: vec![mip(2, 0), mip(1, 100)] };
-        assert_eq!(texture.sample(0.75, 0.25, 1.0), [1; 3]);
-        assert_eq!(texture.sample(-0.25, 5.75, 1.0), [3; 3]);
-        assert_eq!(texture.sample(0.75, 0.25, 2.0), [100; 3]);
-        assert_eq!(texture.sample(0.75, 0.25, 1e9), [100; 3]);
+        assert_eq!(texture.sample(0.75, 0.25, 1.0), Some([1; 3]));
+        assert_eq!(texture.sample(-0.25, 5.75, 1.0), Some([3; 3]));
+        assert_eq!(texture.sample(0.75, 0.25, 2.0), Some([100; 3]));
+        assert_eq!(texture.sample(0.75, 0.25, 1e9), Some([100; 3]));
     }
 
     #[test]
@@ -244,5 +396,24 @@ mod tests {
         assert_eq!(look(&[floor], [0.0, 0.0, -5.0], up), None);
         assert_eq!(look(&[floor], [0.0, 0.0, 5.0], up), None);
         assert_eq!(look(&[floor], [50.0, 0.0, 5.0], down), None);
+    }
+
+    #[test]
+    fn gates_lead_out_and_in() {
+        let mut scene = Scene::default();
+        let floor = [[0.0, -200.0, 0.0], [900.0, -200.0, 0.0], [0.0, 900.0, 0.0]];
+        scene.solids.push(Solid { corners: floor, slide: None });
+        // At the first axis' origin, facing along it.
+        let gate =
+            [[0.0, -100.0, 0.0], [0.0, 100.0, 0.0], [0.0, 100.0, 250.0], [0.0, -100.0, 250.0]];
+        scene.gates.push(Gate::new(7, gate));
+        let camera = scene.arrival(7).unwrap();
+        assert_eq!(camera.position, [ARRIVAL, 0.0, EYE_HEIGHT]);
+        assert!(camera.yaw.abs() < 1e-6);
+        assert!(scene.arrival(1).is_none());
+        assert_eq!(scene.departure(camera.position, 0.0), None);
+        assert_eq!(scene.departure([40.0, 50.0, 160.0], 0.0), Some(7));
+        assert_eq!(scene.departure([40.0, 150.0, 160.0], 0.0), None);
+        assert_eq!(scene.departure([40.0, 50.0, 660.0], 500.0), None);
     }
 }
