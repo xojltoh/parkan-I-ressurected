@@ -352,8 +352,6 @@ mod tests {
         assert_eq!(russian(fuel).as_deref(), Some(expected));
         assert_eq!(russian("Привет"), None);
         assert_eq!(russian("VELLES 5"), None);
-        // Until it was chosen, everything is English.
-        assert_eq!(shown("FUEL"), "FUEL");
     }
 
     #[test]

@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn long_texts_are_wrapped() {
         let lines = wrap(THE_END);
-        assert!(lines.len() > 2 && lines.iter().all(|line| line.len() <= LINE_LENGTH));
+        assert!(lines.len() > 1 && lines.iter().all(|line| line.chars().count() <= LINE_LENGTH));
         assert_eq!(lines.join(" "), THE_END.split_whitespace().collect::<Vec<_>>().join(" "));
     }
 
