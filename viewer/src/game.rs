@@ -1,0 +1,752 @@
+//! The indoor game: robots, weapons, items and the player's health.
+
+use crate::assets::{Assets, ITEM_KINDS};
+use crate::render::{Actors, Camera, Point, dot, subtract};
+use crate::robot::{self, KINDS, Robot};
+use crate::scene::{Scene, Sprite};
+use crate::walk::{EYE_HEIGHT, obstacle};
+use parkan_formats::image::Palette;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const MAX_HEALTH: i32 = 100;
+/// Robots break when their strength gets below this.
+const BROKEN: i32 = 10;
+/// The laser takes this much of its battery, which fills up by itself. Both
+/// are guesses.
+const LASER_COST: u32 = 20;
+const RECHARGE: f32 = 12.0;
+/// The unit of time in which the game counts speeds and pauses; a guess.
+const TICK: f32 = 1.0 / 12.0;
+const SHOT_LIFE: f32 = 6.0;
+/// Shots start below the eye.
+const MUZZLE: f32 = 30.0;
+const REACH: f32 = 80.0;
+/// Longer than any view in the levels.
+const FAR: f32 = 20_000.0;
+const FRAMES_PER_SECOND: f32 = 14.0;
+const MESSAGE_TIME: f32 = 4.0;
+/// Robots do not appear closer than this to someone who enters.
+const CLEARANCE: f32 = 700.0;
+const MAX_ROBOTS: usize = 6;
+const MAX_ITEMS: usize = 8;
+
+// Items, by the numbers the game gives them.
+const FUEL: usize = 8;
+const REPAIR: usize = 14;
+const LASER: usize = 22;
+const FIRST_AMMO: usize = 26;
+const FOUND: [usize; 10] = [
+    FIRST_AMMO,
+    FIRST_AMMO,
+    FIRST_AMMO + 1,
+    FIRST_AMMO + 1,
+    FIRST_AMMO + 2,
+    REPAIR,
+    REPAIR,
+    REPAIR,
+    FUEL,
+    6,
+];
+
+// Sounds, by their numbers in `PARKAN.SCT`.
+const ROBOT_BREAKS: usize = 5;
+const PLAYER_DIES: usize = 6;
+const PICK_UP: usize = 11;
+const SWITCH_WEAPON: usize = 12;
+const HEALED: usize = 22;
+const HURT: usize = 36;
+
+/// From `WALK3D.DLL`.
+pub struct Weapon {
+    pub name: &'static str,
+    pub capacity: u32,
+    sound: usize,
+    impact_sound: usize,
+    /// In units of the level per tick.
+    speed: f32,
+    /// Ticks between shots.
+    pause: f32,
+    pub damage: i32,
+    /// The prototype of its explosion.
+    impact: usize,
+}
+
+const fn weapon(
+    name: &'static str,
+    capacity: u32,
+    sound: usize,
+    speed: f32,
+    pause: f32,
+    damage: i32,
+    impact: usize,
+) -> Weapon {
+    // The game multiplies speeds by 97 of its units, 70 to one of the level.
+    let speed = speed * 97.0;
+    Weapon { name, capacity, sound, impact_sound: sound + 1, speed, pause, damage, impact }
+}
+
+pub const WEAPONS: [Weapon; 4] = [
+    weapon("LASER", 2000, 13, 3.5, 2.0, 5, 6),
+    weapon("SHOTGUN", 20, 15, 2.5, 5.0, 10, 2),
+    weapon("ROCKETS", 10, 17, 2.0, 15.0, 20, 3),
+    weapon("BIG ROCKETS", 5, 19, 1.5, 30.0, 50, 4),
+];
+
+/// A sound that something makes, and where, unless it is the player.
+#[derive(Clone)]
+pub struct Noise {
+    pub sound: usize,
+    pub place: Option<Point>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Game {
+    pub player: Player,
+    /// What is in each level that was visited.
+    levels: BTreeMap<String, Population>,
+    level: String,
+    /// How many levels the station has.
+    size: usize,
+    #[serde(skip)]
+    shots: Vec<Shot>,
+    #[serde(skip)]
+    effects: Vec<Effect>,
+    #[serde(skip)]
+    pub noises: Vec<Noise>,
+    #[serde(skip)]
+    message: Option<(String, f32)>,
+    random: Random,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Player {
+    pub health: i32,
+    pub weapon: usize,
+    pub ammo: [u32; 4],
+    /// Items that have no use yet.
+    pub cargo: BTreeMap<usize, u32>,
+    pause: f32,
+    charge: f32,
+    /// Fades from 1 after a hit.
+    pub pain: f32,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct Population {
+    robots: Vec<Robot>,
+    items: Vec<Item>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Item {
+    kind: usize,
+    position: Point,
+}
+
+#[derive(Clone)]
+struct Shot {
+    weapon: usize,
+    position: Point,
+    /// Of length 1.
+    direction: Point,
+    age: f32,
+    by_player: bool,
+}
+
+#[derive(Clone)]
+struct Effect {
+    prototype: usize,
+    position: Point,
+    age: f32,
+}
+
+/// What the player wants to do.
+#[derive(Clone, Copy, Default)]
+pub struct Orders {
+    pub fire: bool,
+}
+
+/// The place of someone who can be hit.
+#[derive(Clone, Copy)]
+pub struct Body {
+    pub feet: Point,
+    pub radius: f32,
+    pub height: f32,
+}
+
+impl Game {
+    pub fn new(seed: u64, size: usize) -> Self {
+        let capacity = WEAPONS.each_ref().map(|weapon| weapon.capacity);
+        Self {
+            player: Player {
+                health: MAX_HEALTH,
+                weapon: 0,
+                ammo: [capacity[0], capacity[1], 0, 0],
+                cargo: BTreeMap::new(),
+                pause: 0.0,
+                charge: 0.0,
+                pain: 0.0,
+            },
+            levels: BTreeMap::new(),
+            level: String::new(),
+            size,
+            shots: Vec::new(),
+            effects: Vec::new(),
+            noises: Vec::new(),
+            message: None,
+            random: Random(seed | 1),
+        }
+    }
+
+    /// Whether nothing in a saved game is impossible.
+    pub fn is_valid(&self) -> bool {
+        let level = |level: &Population| {
+            level.robots.iter().all(Robot::is_valid)
+                && level.items.iter().all(|item| item.kind < ITEM_KINDS)
+        };
+        self.player.weapon < WEAPONS.len() && self.random.0 != 0 && self.levels.values().all(level)
+    }
+
+    /// Comes into a level, which is as it was left. Levels are told apart by
+    /// any names.
+    pub fn enter(
+        &mut self,
+        level: &str,
+        scene: &Scene,
+        player: Point,
+        assets: &mut Assets,
+        palette: &Palette,
+    ) -> anyhow::Result<()> {
+        self.shots.clear();
+        self.effects.clear();
+        level.clone_into(&mut self.level);
+        if !self.levels.contains_key(level) {
+            let population = Population::new(scene, player, &mut self.random);
+            self.levels.insert(level.to_owned(), population);
+        }
+        for robot in &self.levels[level].robots {
+            for prototype in robot.kind().prototypes() {
+                assets.prepare(prototype, palette)?;
+            }
+        }
+        for weapon in &WEAPONS {
+            assets.prepare(weapon.impact, palette)?;
+        }
+        Ok(())
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.player.health <= 0
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.message = Some((text.into(), MESSAGE_TIME));
+    }
+
+    fn population(&mut self) -> &mut Population {
+        self.levels.entry(self.level.clone()).or_default()
+    }
+
+    /// Robots in the level that still work.
+    pub fn robots_left(&self) -> usize {
+        self.levels.get(&self.level).map_or(0, |level| working(level).count())
+    }
+
+    /// How many levels were visited and have no robots left, and how many
+    /// there are.
+    pub fn progress(&self) -> [usize; 2] {
+        let clear = self.levels.values().filter(|level| working(level).next().is_none());
+        [clear.count(), self.size]
+    }
+
+    /// Where the feet of robots are.
+    pub fn robot_places(&self) -> Vec<Point> {
+        let level = self.levels.get(&self.level);
+        level.into_iter().flat_map(working).map(|robot| robot.body().feet).collect()
+    }
+
+    pub fn choose_weapon(&mut self, weapon: usize) {
+        if weapon != self.player.weapon && weapon < WEAPONS.len() {
+            self.player.weapon = weapon;
+            self.player.pause = self.player.pause.max(0.3);
+            self.noises.push(Noise { sound: SWITCH_WEAPON, place: None });
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        scene: &Scene,
+        camera: &Camera,
+        feet: f32,
+        orders: Orders,
+        seconds: f32,
+    ) {
+        let [x, y, _] = camera.position;
+        let body = Body { feet: [x, y, feet], radius: 34.0, height: EYE_HEIGHT + 12.0 };
+        if let Some((_, left)) = &mut self.message {
+            *left -= seconds;
+        }
+        self.message.take_if(|(_, left)| *left <= 0.0);
+        self.player.rest(seconds);
+        if orders.fire && !self.is_over() {
+            self.fire(scene, camera);
+        }
+        self.move_robots(scene, body, seconds);
+        self.move_shots(scene, body, seconds);
+        self.effects.iter_mut().for_each(|effect| effect.age += seconds);
+        self.effects.retain(|effect| effect.age < 1.2);
+        if !self.is_over() {
+            self.pick_up(body.feet);
+        }
+    }
+
+    fn fire(&mut self, scene: &Scene, camera: &Camera) {
+        let player = &mut self.player;
+        if player.pause > 0.0 {
+            return;
+        }
+        let kind = &WEAPONS[player.weapon];
+        let cost = if player.weapon == 0 { LASER_COST } else { 1 };
+        let Some(left) = player.ammo[player.weapon].checked_sub(cost) else { return };
+        player.ammo[player.weapon] = left;
+        player.pause = kind.pause * TICK;
+        let (direction, right) = (camera.forward(), camera.right());
+        // From the hand, but to what is in the middle of the view.
+        let [x, y, z] = camera.position;
+        let hand = [x + right[0] * 10.0, y + right[1] * 10.0, z - MUZZLE];
+        let ahead = |way: f32| std::array::from_fn(|i| camera.position[i] + direction[i] * way);
+        let level = self.levels.get(&self.level);
+        let robots = level.into_iter().flat_map(working);
+        let hits = robots.filter_map(|robot| robot.body().hit(camera.position, ahead(FAR)));
+        let hits = hits.chain(obstacle(scene, camera.position, ahead(FAR)));
+        // Not so near that the shot goes aside.
+        let target = ahead((hits.fold(1.0, f32::min) * FAR).max(150.0));
+        self.noises.push(Noise { sound: kind.sound, place: None });
+        self.shots.push(Shot {
+            weapon: player.weapon,
+            position: hand,
+            direction: unit(subtract(target, hand)),
+            age: 0.0,
+            by_player: true,
+        });
+    }
+
+    fn move_robots(&mut self, scene: &Scene, player: Body, seconds: f32) {
+        let target = (!self.is_over()).then_some(player);
+        let mut population = std::mem::take(self.population());
+        for robot in &mut population.robots {
+            let act = robot.update(scene, target, &mut self.random, seconds);
+            let place = Some(robot.body().feet);
+            match act {
+                Some(robot::Act::Speak(sound)) => self.noises.push(Noise { sound, place }),
+                Some(robot::Act::Fire { from, direction }) => {
+                    let weapon = robot.kind().weapon;
+                    self.noises.push(Noise { sound: WEAPONS[weapon].sound, place });
+                    let shot =
+                        Shot { weapon, position: from, direction, age: 0.0, by_player: false };
+                    self.shots.push(shot);
+                }
+                None => {}
+            }
+        }
+        // As in the game, one in five leaves something useful.
+        let random = &mut self.random;
+        let items = &mut population.items;
+        population.robots.retain(|robot| {
+            let gone = robot.is_gone();
+            if gone && random.below(5) == 0 {
+                let kind = FOUND[random.below(FOUND.len())];
+                items.push(Item { kind, position: robot.body().feet });
+            }
+            !gone
+        });
+        *self.population() = population;
+    }
+
+    fn move_shots(&mut self, scene: &Scene, player: Body, seconds: f32) {
+        let mut shots = std::mem::take(&mut self.shots);
+        shots.retain_mut(|shot| {
+            let way = WEAPONS[shot.weapon].speed / TICK * seconds;
+            let from = shot.position;
+            let to = std::array::from_fn(|i| from[i] + shot.direction[i] * way);
+            shot.age += seconds;
+            shot.position = to;
+            let wall = obstacle(scene, from, to);
+            let robots = &self.levels.get(&self.level).map_or(&[][..], |level| &level.robots);
+            let victim = if shot.by_player {
+                let hits = robots.iter().enumerate().filter(|(_, robot)| !robot.is_broken());
+                let hits = hits.filter_map(|(i, robot)| Some((robot.body().hit(from, to)?, i)));
+                hits.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(part, i)| (part, Some(i)))
+            } else {
+                player.hit(from, to).map(|part| (part, None))
+            };
+            let victim = victim.filter(|(part, _)| wall.is_none_or(|wall| *part < wall));
+            let Some(part) = victim.map(|(part, _)| part).or(wall) else {
+                return shot.age < SHOT_LIFE;
+            };
+            // A little before the wall, so that all of it can be seen.
+            let part = (part * way - 12.0).max(0.0);
+            let position = std::array::from_fn(|i| from[i] + shot.direction[i] * part);
+            self.explode(shot.weapon, position);
+            match victim {
+                Some((_, Some(robot))) => self.damage_robot(robot, shot.weapon, player.feet),
+                Some((_, None)) => self.damage_player(WEAPONS[shot.weapon].damage),
+                None => {}
+            }
+            false
+        });
+        self.shots = shots;
+    }
+
+    fn explode(&mut self, weapon: usize, position: Point) {
+        let Weapon { impact, impact_sound, .. } = WEAPONS[weapon];
+        self.effects.push(Effect { prototype: impact, position, age: 0.0 });
+        self.noises.push(Noise { sound: impact_sound, place: Some(position) });
+    }
+
+    fn damage_robot(&mut self, robot: usize, weapon: usize, shooter: Point) {
+        let level = self.population();
+        let robot = &mut level.robots[robot];
+        robot.damage(WEAPONS[weapon].damage, BROKEN, shooter);
+        if !robot.is_broken() {
+            return;
+        }
+        let place = Some(robot.body().feet);
+        let cleared = working(level).next().is_none();
+        self.noises.push(Noise { sound: ROBOT_BREAKS, place });
+        if cleared {
+            let [clear, size] = self.progress();
+            self.say(if clear < size { "NO ROBOTS LEFT HERE" } else { "THE STATION IS YOURS" });
+        }
+    }
+
+    fn damage_player(&mut self, damage: i32) {
+        if self.is_over() {
+            return;
+        }
+        self.player.health = (self.player.health - damage).max(0);
+        self.player.pain = 1.0;
+        let sound = if self.is_over() { PLAYER_DIES } else { HURT + self.random.below(5) };
+        self.noises.push(Noise { sound, place: None });
+    }
+
+    fn pick_up(&mut self, feet: Point) {
+        let player = &mut self.player;
+        let Some(level) = self.levels.get_mut(&self.level) else { return };
+        let mut found = None;
+        level.items.retain(|item| {
+            let away = subtract(item.position, feet);
+            let near = found.is_none()
+                && away[0].hypot(away[1]) < REACH
+                && away[2].abs() < EYE_HEIGHT
+                && player.take(item.kind);
+            if near {
+                found = Some(item.kind);
+            }
+            !near
+        });
+        if let Some(kind) = found {
+            let sound = if kind == REPAIR { HEALED } else { PICK_UP };
+            self.noises.push(Noise { sound, place: None });
+            self.say(item_name(kind));
+        }
+    }
+
+    /// Everything to be drawn in the level.
+    pub fn actors<'a>(&self, assets: &'a Assets, camera: &Camera, seconds: f32) -> Actors<'a> {
+        let mut actors = Actors { textures: &assets.textures, ..Actors::default() };
+        let Some(level) = self.levels.get(&self.level) else { return actors };
+        for robot in &level.robots {
+            let (prototype, frame) = robot.picture(camera.position);
+            let Some(clip) = assets.clip(prototype) else { continue };
+            let last = clip.frames.len() - 1;
+            let frame = if robot.is_broken() { frame.min(last) } else { frame % (last + 1) };
+            let [x, y, z] = robot.body().feet;
+            actors.sprites.push(Sprite {
+                center: [x, y, z + clip.size / 2.0],
+                size: clip.size,
+                frames: vec![clip.frames[frame]],
+                glow: false,
+                mirrored: clip.mirrored,
+            });
+        }
+        for effect in &self.effects {
+            let Some(clip) = assets.clip(effect.prototype) else { continue };
+            let frame = (effect.age * FRAMES_PER_SECOND) as usize;
+            let Some(&frame) = clip.frames.get(frame) else { continue };
+            actors.sprites.push(Sprite {
+                center: effect.position,
+                size: clip.size,
+                frames: vec![frame],
+                glow: true,
+                mirrored: false,
+            });
+        }
+        for item in &level.items {
+            actors.surfaces.extend(assets.item(item.kind, item.position, seconds));
+        }
+        for shot in &self.shots {
+            actors.surfaces.extend(assets.projectile(shot.weapon, shot.position, shot.direction));
+        }
+        actors
+    }
+}
+
+impl Player {
+    fn rest(&mut self, seconds: f32) {
+        self.pause = (self.pause - seconds).max(0.0);
+        self.pain = (self.pain - seconds * 2.0).max(0.0);
+        self.charge += seconds * RECHARGE;
+        let whole = self.charge as u32;
+        self.charge -= whole as f32;
+        self.ammo[0] = (self.ammo[0] + whole).min(WEAPONS[0].capacity);
+    }
+
+    /// Whether there is a use for an item, which is then used up.
+    fn take(&mut self, kind: usize) -> bool {
+        match kind {
+            REPAIR if self.health < MAX_HEALTH => self.health = (self.health + 50).min(MAX_HEALTH),
+            FUEL | LASER if self.ammo[0] < WEAPONS[0].capacity => {
+                self.ammo[0] = WEAPONS[0].capacity;
+            }
+            REPAIR | FUEL | LASER => return false,
+            _ => {
+                let weapon = (kind + 1).checked_sub(FIRST_AMMO).filter(|w| (1..4).contains(w));
+                let Some(weapon) = weapon else {
+                    *self.cargo.entry(kind).or_default() += 1;
+                    return true;
+                };
+                // Twice what one pack holds can be carried.
+                let limit = WEAPONS[weapon].capacity * 2;
+                if self.ammo[weapon] >= limit {
+                    return false;
+                }
+                self.ammo[weapon] = (self.ammo[weapon] + WEAPONS[weapon].capacity).min(limit);
+            }
+        }
+        true
+    }
+}
+
+impl Population {
+    /// The original decides in the space game who is on board. Here about
+    /// half of the places the level has for robots and items are used.
+    fn new(scene: &Scene, player: Point, random: &mut Random) -> Self {
+        let mut choose = |places: &[Point], most: usize| {
+            let mut places = places.to_vec();
+            let count = places.len().div_ceil(2).min(most);
+            let mut chosen = Vec::new();
+            while chosen.len() < count && !places.is_empty() {
+                let place = places.swap_remove(random.below(places.len()));
+                let away = subtract(place, player);
+                if dot(away, away) > CLEARANCE * CLEARANCE {
+                    chosen.push((place, random.next()));
+                }
+            }
+            chosen
+        };
+        let robots = choose(&scene.places.robots, MAX_ROBOTS);
+        let items = choose(&scene.places.items, MAX_ITEMS);
+        let pick = |random: u64, count: usize| (random % count as u64) as usize;
+        let robots = robots.into_iter().map(|(place, random)| {
+            let yaw = pick(random >> 8, 8) as f32 * std::f32::consts::FRAC_PI_4;
+            Robot::new(pick(random, KINDS.len()), place, yaw)
+        });
+        let items = items
+            .into_iter()
+            .map(|(position, random)| Item { kind: FOUND[pick(random, FOUND.len())], position });
+        Self { robots: robots.collect(), items: items.collect() }
+    }
+}
+
+impl Body {
+    /// How much of the way between two points is free before the body.
+    pub fn hit(&self, from: Point, to: Point) -> Option<f32> {
+        let way = subtract(to, from);
+        let offset = subtract(from, self.feet);
+        let length = way[0] * way[0] + way[1] * way[1];
+        // Where the way enters the circle around the body.
+        let along = offset[0] * way[0] + offset[1] * way[1];
+        let outside = offset[0] * offset[0] + offset[1] * offset[1] - self.radius * self.radius;
+        let part = if outside <= 0.0 {
+            0.0
+        } else {
+            let root = along * along - length * outside;
+            if root < 0.0 || length <= 0.0 {
+                return None;
+            }
+            (-along - root.sqrt()) / length
+        };
+        let height = offset[2] + way[2] * part;
+        ((0.0..=1.0).contains(&part) && (0.0..=self.height).contains(&height)).then_some(part)
+    }
+}
+
+fn working(level: &Population) -> impl Iterator<Item = &Robot> {
+    level.robots.iter().filter(|robot| !robot.is_broken())
+}
+
+fn item_name(kind: usize) -> &'static str {
+    match kind {
+        6 => "SPARE PARTS",
+        FUEL => "FUEL: LASER CHARGED",
+        REPAIR => "REPAIR KIT",
+        FIRST_AMMO => "SHOTGUN AMMO",
+        27 => "ROCKETS",
+        28 => "BIG ROCKETS",
+        _ => "CARGO",
+    }
+}
+
+pub fn unit(vector: Point) -> Point {
+    let length = dot(vector, vector).sqrt().max(f32::MIN_POSITIVE);
+    vector.map(|value| value / length)
+}
+
+/// Marsaglia's xorshift; nothing here needs better chance. Never 0.
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Random(u64);
+
+impl Random {
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    pub fn below(&mut self, limit: usize) -> usize {
+        (self.next() % limit as u64) as usize
+    }
+
+    /// From -1 to 1.
+    pub fn spread(&mut self) -> f32 {
+        self.below(2001) as f32 / 1000.0 - 1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::walk::Solid;
+
+    /// A floor, and a wall across at 600 if wanted.
+    fn scene(wall: bool) -> Scene {
+        let mut scene = Scene::default();
+        let far = 9000.0;
+        let mut triangles = vec![[[-far, -far, 0.0], [far, -far, 0.0], [0.0, far, 0.0]]];
+        if wall {
+            triangles.push([[600.0, -far, -far], [600.0, far, -far], [600.0, 0.0, far]]);
+        }
+        scene.solids =
+            triangles.into_iter().map(|corners| Solid { corners, slide: None }).collect();
+        scene
+    }
+
+    const CAMERA: Camera = Camera { position: [0.0, 0.0, EYE_HEIGHT], yaw: 0.0, pitch: 0.0 };
+    const FIRE: Orders = Orders { fire: true };
+
+    fn game(robots: Vec<Robot>, items: Vec<Item>) -> Game {
+        let mut game = Game::new(5, 2);
+        game.levels.insert(String::new(), Population { robots, items });
+        game
+    }
+
+    fn play(game: &mut Game, scene: &Scene, orders: Orders, seconds: f32) {
+        for _ in 0..(seconds * 30.0) as usize {
+            game.update(scene, &CAMERA, 0.0, orders, 1.0 / 30.0);
+        }
+    }
+
+    fn sounds(game: &Game) -> Vec<usize> {
+        game.noises.iter().map(|noise| noise.sound).collect()
+    }
+
+    #[test]
+    fn shots_break_robots_unless_a_wall_is_between() {
+        // It stands with its back to the player.
+        let robot = || vec![Robot::new(1, [900.0, 0.0, 0.0], 0.0)];
+        let mut hidden = game(robot(), Vec::new());
+        play(&mut hidden, &scene(true), FIRE, 4.0);
+        assert_eq!(hidden.robots_left(), 1);
+        assert_eq!(hidden.player.health, MAX_HEALTH);
+
+        let mut seen = game(robot(), Vec::new());
+        play(&mut seen, &scene(false), FIRE, 4.0);
+        assert_eq!(seen.robots_left(), 0);
+        assert_eq!(seen.progress(), [1, 2]);
+        assert!(sounds(&seen).contains(&ROBOT_BREAKS));
+        assert_eq!(seen.robot_places().len(), 0);
+        play(&mut seen, &scene(false), Orders::default(), 8.0);
+        assert!(seen.levels[""].robots.is_empty(), "removed after a while");
+    }
+
+    #[test]
+    fn robots_shoot_the_player_until_dead() {
+        let robots = (0_u8..4)
+            .map(|i| Robot::new(1, [900.0, f32::from(i) * 150.0, 0.0], std::f32::consts::PI));
+        let mut game = game(robots.collect(), Vec::new());
+        play(&mut game, &scene(false), Orders::default(), 60.0);
+        assert!(game.is_over());
+        assert_eq!(game.player.health, 0);
+        assert_eq!(sounds(&game).iter().filter(|&&sound| sound == PLAYER_DIES).count(), 1);
+        let shots = game.player.ammo;
+        play(&mut game, &scene(false), FIRE, 1.0);
+        assert_eq!(game.player.ammo, shots, "the dead do not shoot");
+    }
+
+    #[test]
+    fn weapons_need_ammunition_and_time() {
+        let mut game = game(Vec::new(), Vec::new());
+        game.choose_weapon(1);
+        play(&mut game, &scene(false), FIRE, 2.0);
+        let left = game.player.ammo[1];
+        assert!((15..=17).contains(&left), "{left}");
+        play(&mut game, &scene(false), FIRE, 20.0);
+        assert_eq!(game.player.ammo[1], 0);
+        assert_eq!(sounds(&game).iter().filter(|&&sound| sound == 15).count(), 20);
+        game.choose_weapon(9);
+        assert_eq!(game.player.weapon, 1);
+    }
+
+    #[test]
+    fn items_are_taken_when_they_help() {
+        let item = |kind| Item { kind, position: [30.0, 0.0, 0.0] };
+        let far = Item { kind: FIRST_AMMO, position: [500.0, 0.0, 0.0] };
+        let mut game = game(Vec::new(), vec![item(REPAIR), item(27), item(6), far]);
+        play(&mut game, &scene(false), Orders::default(), 1.0);
+        assert_eq!(game.player.ammo[2], WEAPONS[2].capacity);
+        assert_eq!(game.player.cargo[&6], 1);
+        assert_eq!(game.levels[""].items.len(), 2, "not needed, too far");
+        game.damage_player(70);
+        play(&mut game, &scene(false), Orders::default(), 1.0);
+        assert_eq!(game.player.health, 80);
+        assert_eq!(game.levels[""].items.len(), 1);
+    }
+
+    #[test]
+    fn bodies_are_hit_from_all_sides() {
+        let body = Body { feet: [100.0, 0.0, 50.0], radius: 10.0, height: 100.0 };
+        let hit = |from, to| body.hit(from, to);
+        assert_eq!(hit([0.0, 0.0, 60.0], [180.0, 0.0, 60.0]), Some(0.5));
+        assert_eq!(hit([0.0, 0.0, 60.0], [80.0, 0.0, 60.0]), None);
+        assert_eq!(hit([0.0, 20.0, 60.0], [180.0, 20.0, 60.0]), None);
+        assert_eq!(hit([0.0, 0.0, 40.0], [180.0, 0.0, 40.0]), None);
+        assert_eq!(hit([100.0, 0.0, 60.0], [100.0, 0.0, 300.0]), Some(0.0));
+        assert_eq!(hit([200.0, 0.0, 60.0], [300.0, 0.0, 60.0]), None);
+    }
+
+    #[test]
+    fn nobody_appears_next_to_the_player() {
+        let mut scene = scene(false);
+        scene.places.robots = (0_u8..20).map(|i| [f32::from(i) * 100.0, 0.0, 0.0]).collect();
+        let level = Population::new(&scene, [0.0; 3], &mut Random(3));
+        assert_eq!(level.robots.len(), MAX_ROBOTS);
+        assert!(level.robots.iter().all(|robot| robot.body().feet[0] > CLEARANCE));
+    }
+}

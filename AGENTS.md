@@ -5,8 +5,8 @@ Wine is not an option. Three crates:
 
 - `formats`: readers for the game's data files, for the native engine to come,
   and the inspection tool `parkan-data`. See `docs/formats.md`, `docs/roadmap.md`.
-- `viewer`: levels to walk through, with a software renderer; `--shot` saves a
-  picture, for checking changes without a window.
+- `viewer`: the indoor game, with a software renderer; `--shot` saves a
+  picture of a level, for checking changes without a window.
 - `launcher`: keeps several locales in one game folder; starts the original
   game on Windows only.
 
@@ -18,6 +18,16 @@ Wine is not an option. Three crates:
     cargo fmt --check
 
 All must pass before a change is done.
+
+## Code map (`viewer/src`)
+
+- `window.rs` window, keys, stations, saving; `save.rs` the file
+- `scene.rs` a level ready to draw, opening archives; `render.rs` drawing
+- `walk.rs` collision; `movers.rs` doors and lifts
+- `game.rs` weapons, items, health; `robot.rs` behavior of robots
+- `assets.rs` pictures and models of what moves; `hud.rs`, `sound.rs`
+
+Game rules know nothing of the window, so tests can play without one.
 
 ## Code map (`launcher/src`)
 

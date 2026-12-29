@@ -2,7 +2,8 @@
 
 use crate::movers::Slide;
 use crate::render::{Camera, Point, cross, dot, subtract};
-use crate::scene::Scene;
+use crate::scene::{Scene, hit};
+use serde::{Deserialize, Serialize};
 
 /// From the game: 11200 of its units, 70 to one of the level files.
 pub const EYE_HEIGHT: f32 = 160.0;
@@ -23,6 +24,7 @@ pub struct Solid {
     pub slide: Option<Slide>,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Walker {
     /// Height of the feet.
     pub feet: f32,
@@ -131,6 +133,13 @@ fn solids(scene: &Scene) -> impl Iterator<Item = [Point; 3]> {
         let offset = scene.offset(solid.slide);
         solid.corners.map(|corner| std::array::from_fn(|i| corner[i] + offset[i]))
     })
+}
+
+/// How much of the way from one point to another is free, if not all of it.
+pub fn obstacle(scene: &Scene, from: Point, to: Point) -> Option<f32> {
+    let way = subtract(to, from);
+    let hits = solids(scene).filter_map(|solid| hit(&solid, from, way));
+    hits.map(|(part, _)| part).filter(|&part| part <= 1.0).min_by(f32::total_cmp)
 }
 
 pub fn floor_below(scene: &Scene, from: Point) -> Option<f32> {
@@ -242,6 +251,17 @@ mod tests {
         walk(&scene, &mut walker, &mut camera, -10.0, 100);
         // The end of the floor.
         assert!((-600.0..-580.0).contains(&camera.position[0]), "{:?}", camera.position);
+    }
+
+    #[test]
+    fn walls_and_closed_doors_are_obstacles() {
+        let mut scene = scene();
+        let (from, behind) = ([0.0, 0.0, 100.0], [-400.0, 0.0, 100.0]);
+        assert_eq!(obstacle(&scene, from, behind), Some(0.5));
+        assert_eq!(obstacle(&scene, behind, from), Some(0.5), "from behind as well");
+        assert_eq!(obstacle(&scene, from, [-100.0, 0.0, 100.0]), None);
+        scene.movers[0].open = 1.0;
+        assert_eq!(obstacle(&scene, from, behind), None);
     }
 
     #[test]

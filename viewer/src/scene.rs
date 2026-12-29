@@ -10,12 +10,15 @@ use parkan_formats::level::Level;
 use parkan_formats::world::World;
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The object that marks where the player starts.
 const START: i16 = 0;
 /// Robots walk between these; they are always on the floor.
 const WAYPOINTS: std::ops::RangeInclusive<i16> = 1001..=1003;
+const ROBOTS: i16 = 1002;
+/// The first is `BS1.WAV`.
+const NOISES: std::ops::RangeInclusive<i16> = 400..=444;
 /// How far from a gate players arrive, and how near they come to leave.
 const ARRIVAL: f32 = 110.0;
 /// A door's front may be 16 before the gate, and players are 36 wide.
@@ -41,6 +44,17 @@ pub struct Scene {
     pub movers: Vec<Mover>,
     pub solids: Vec<Solid>,
     pub gates: Vec<Gate>,
+    pub places: Places,
+}
+
+/// Places on the floor that the level marks for a purpose.
+#[derive(Default)]
+pub struct Places {
+    /// Where robots appear and walk to.
+    pub robots: Vec<Point>,
+    pub items: Vec<Point>,
+    /// Sources of a noise, by its number.
+    pub noises: Vec<(usize, Point)>,
 }
 
 /// A closed door that leads to another level.
@@ -60,6 +74,7 @@ pub struct Sprite {
     pub frames: Vec<usize>,
     /// It adds light to what is behind it.
     pub glow: bool,
+    pub mirrored: bool,
 }
 
 pub struct Surface {
@@ -90,7 +105,7 @@ struct Mip {
 }
 
 impl Texture {
-    fn parse(data: &[u8], palette: &Palette, transparent: Option<u8>) -> Result<Self> {
+    pub fn parse(data: &[u8], palette: &Palette, transparent: Option<u8>) -> Result<Self> {
         let levels = image::parse_texture(data)?
             .into_iter()
             .map(|level| Mip {
@@ -161,18 +176,18 @@ impl Scene {
     }
 
     /// Puts the eye above the floor below it.
-    fn stand(&self, [x, y, z]: Point) -> Option<Point> {
+    pub fn stand(&self, [x, y, z]: Point) -> Option<Point> {
         floor_below(self, [x, y, z]).map(|floor| [x, y, floor + EYE_HEIGHT])
     }
 }
 
 /// The game's archives needed to show levels.
 pub struct Library {
-    system: Archive,
+    pub system: Archive,
     worlds: Archive,
     levels: Archive,
     textures: Archive,
-    palette: Palette,
+    pub palette: Palette,
 }
 
 impl Library {
@@ -209,14 +224,15 @@ impl Library {
         World::parse(&self.worlds.read(entry)?).with_context(|| format!("world {name}")).map(Some)
     }
 
-    /// The first world with a level, and the level's number there.
-    pub fn world_of(&self, level: &str) -> Result<Option<(World, usize)>> {
+    /// The first world with a level: its name, and the level's number there.
+    pub fn world_of(&self, level: &str) -> Result<Option<(String, World, usize)>> {
         for entry in self.worlds.entries() {
             let world = World::parse(&self.worlds.read(entry)?)
                 .with_context(|| format!("world {}", entry.name))?;
             let zone = world.zones.iter().position(|zone| zone.level.eq_ignore_ascii_case(level));
             if let Some(zone) = zone {
-                return Ok(Some((world, zone)));
+                let name = entry.name.trim_end_matches(".WLD").to_owned();
+                return Ok(Some((name, world, zone)));
             }
         }
         Ok(None)
@@ -264,8 +280,27 @@ impl Library {
             scene.sprites.extend(objects.iter().map(|object| {
                 let [x, y, z] = object.position;
                 let center = [x, y, z + size / 2.0];
-                Sprite { center, size, frames: frames.clone(), glow: names == LUSTRE }
+                Sprite {
+                    center,
+                    size,
+                    frames: frames.clone(),
+                    glow: names == LUSTRE,
+                    mirrored: false,
+                }
             }));
+        }
+        for object in &level.objects {
+            if NOISES.contains(&object.kind) {
+                let number = usize::try_from(object.kind - NOISES.start() + 1)?;
+                scene.places.noises.push((number, object.position));
+            } else if WAYPOINTS.contains(&object.kind) {
+                let [x, y, z] = object.position;
+                let Some([x, y, eye]) = scene.stand([x, y, z + EYE_HEIGHT]) else { continue };
+                let robots = object.kind == ROBOTS;
+                let places =
+                    if robots { &mut scene.places.robots } else { &mut scene.places.items };
+                places.push([x, y, eye - EYE_HEIGHT]);
+            }
         }
         Ok(scene)
     }
@@ -292,22 +327,26 @@ impl Gate {
     }
 }
 
-/// Opens an archive; its name may have any case on disk.
-fn open_archive(game: &Path, name: &str) -> Result<Archive> {
-    let folder = || format!("open {}", game.display());
-    let mut found = None;
-    for entry in fs::read_dir(game).with_context(folder)? {
-        let entry = entry.with_context(folder)?;
+/// Finds a file or folder; its name may have any case on disk.
+pub fn find_file(folder: &Path, name: &str) -> Result<Option<PathBuf>> {
+    let context = || format!("open {}", folder.display());
+    for entry in fs::read_dir(folder).with_context(context)? {
+        let entry = entry.with_context(context)?;
         if entry.file_name().eq_ignore_ascii_case(name) {
-            found = Some(entry.path());
+            return Ok(Some(entry.path()));
         }
     }
-    let path = found.with_context(|| format!("no {name} in {}", game.display()))?;
+    Ok(None)
+}
+
+pub fn open_archive(game: &Path, name: &str) -> Result<Archive> {
+    let path =
+        find_file(game, name)?.with_context(|| format!("no {name} in {}", game.display()))?;
     let data = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
     Archive::parse(data).with_context(|| format!("open {}", path.display()))
 }
 
-fn texel_density(corners: &[Vertex], texture: &Texture) -> f32 {
+pub fn texel_density(corners: &[Vertex], texture: &Texture) -> f32 {
     let base = &texture.levels[0];
     let sides = [
         subtract(corners[1].position, corners[0].position),
@@ -352,19 +391,23 @@ fn start(level: &Level, scene: &Scene) -> Camera {
 /// Distance to the nearest triangle in a direction of length 1, or nothing if
 /// there is none or its back is seen, that is, from outside the level.
 fn look(triangles: &[[[f32; 3]; 3]], from: [f32; 3], direction: [f32; 3]) -> Option<f32> {
-    let hits = triangles.iter().filter_map(|&[a, b, c]| {
-        let (ab, ac, offset) = (subtract(b, a), subtract(c, a), subtract(from, a));
-        let across = cross(direction, ac);
-        let facing = dot(ab, across);
-        let u = dot(offset, across) / facing;
-        let around = cross(offset, ab);
-        let v = dot(direction, around) / facing;
-        let distance = dot(ac, around) / facing;
-        (facing != 0.0 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0)
-            .then_some((distance, facing > 0.0))
-    });
+    let hits = triangles.iter().filter_map(|triangle| hit(triangle, from, direction));
     let (distance, front) = hits.min_by(|a, b| a.0.total_cmp(&b.0))?;
     front.then_some(distance)
+}
+
+/// How many times `direction` leads from a point to a triangle, and whether
+/// its front is hit.
+pub fn hit(&[a, b, c]: &[Point; 3], from: Point, direction: Point) -> Option<(f32, bool)> {
+    let (ab, ac, offset) = (subtract(b, a), subtract(c, a), subtract(from, a));
+    let across = cross(direction, ac);
+    let facing = dot(ab, across);
+    let around = cross(offset, ab);
+    // How far along two of the sides.
+    let sides = [dot(offset, across) / facing, dot(direction, around) / facing];
+    let inside = sides[0] >= 0.0 && sides[1] >= 0.0 && sides[0] + sides[1] <= 1.0;
+    let distance = dot(ac, around) / facing;
+    (facing != 0.0 && inside && distance > 0.0).then_some((distance, facing > 0.0))
 }
 
 #[cfg(test)]

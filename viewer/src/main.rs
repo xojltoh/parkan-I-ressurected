@@ -3,14 +3,20 @@
 // Pixels, coordinates and colors are converted all the time here.
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
 
+mod assets;
+mod game;
+mod hud;
 mod movers;
 mod render;
+mod robot;
+mod save;
 mod scene;
+mod sound;
 mod walk;
 mod window;
 
 use anyhow::{Context, Result, bail};
-use render::{Camera, Frame};
+use render::{Actors, Camera, Frame};
 use scene::Library;
 use std::path::Path;
 use std::{env, fs};
@@ -23,17 +29,20 @@ GAME is the folder of an original installation. LEVEL is a level such as 01A
 or a station such as LAB1; its levels are joined by their outer doors.
 --shot saves a picture instead of opening a window; angles are in degrees.
 
-Mouse, W A S D   look and move     Space                jump
-Shift            faster            F                    fly or walk
-Space, C         fly up, down      L                    full brightness
-Page Up, Down    other level       Escape               quit";
+Mouse, W A S D   look and move     Left button          shoot
+Space            jump              1 2 3 4, wheel       weapons
+Shift            faster            Escape               pause, help, quit
+H                helmet            M                    music
+F5, F9           save, load        L                    full brightness
+F                fly or walk       Space, C             fly up, down
+Page Up, Down    other level, as a new game";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args[..] {
-        [game] if !game.starts_with('-') => window::run(Library::open(Path::new(game))?, None),
-        [game, level] => window::run(Library::open(Path::new(game))?, Some(level)),
+        [game] if !game.starts_with('-') => window::run(Path::new(game), None),
+        [game, level] => window::run(Path::new(game), Some(level)),
         [game, level, "--shot", file, ref angles @ ..] if angles.len() <= 2 => {
             let (scene, start) = Library::open(Path::new(game))?.load(level)?;
             let angle = |i: usize, default: f32| match angles.get(i) {
@@ -42,7 +51,7 @@ fn main() -> Result<()> {
             };
             let camera = Camera { yaw: angle(0, start.yaw)?, pitch: angle(1, 0.0)?, ..start };
             let mut frame = Frame::new(960, 720);
-            frame.draw(&scene, &camera, 0.0, 0.0);
+            frame.draw(&scene, &Actors::default(), &camera, 0.0, 0.0);
             save(&frame, Path::new(file))
         }
         _ => bail!("{USAGE}"),

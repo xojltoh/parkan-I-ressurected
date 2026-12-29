@@ -1,8 +1,9 @@
 # parkan-I-ressurected
 Parkan: The Imperial Chronicles as native programs. You need an original copy.
 
-A native engine for macOS, Linux and Windows is in its early stages and **not
-playable yet**: see [the roadmap](docs/roadmap.md).
+The indoor part, fighting through stations on foot, is playable natively on
+macOS, Linux and Windows. The space game is not there yet: see
+[the roadmap](docs/roadmap.md).
 
 ## Launcher
 
@@ -21,14 +22,24 @@ switches between them instantly. It starts the original game on Windows.
 shared between languages and are not imported. Run `parkan-launcher --help`
 for all commands.
 
-## Walking through the levels
+## Playing
 
     cargo run --release -p parkan-viewer -- "path/to/Parkan" LAB1
 
-Mouse, W A S D and Space to walk and jump; doors and lifts work by themselves,
-and outer doors lead on to the next level. F flies through walls, Page Up and
-Page Down show other levels, L gives full brightness. There are no robots,
-items or sound yet.
+Destroy the robots in all levels of a station. Outer doors lead from level to
+level; doors and lifts work by themselves.
+
+| | | | |
+|---|---|---|---|
+| Mouse, W A S D | look, move | Left button | shoot |
+| Space, Shift | jump, run | 1 2 3 4, wheel | weapons |
+| F5, F9 | save, load | Escape | pause, help, quit |
+| H, L, M | helmet, brightness, music | F, Page Up, Down | fly, other levels |
+
+There are 48 stations and ships: `parkan-data list WLD.LIB` shows their names. The one
+saved game is in your own data folder, not in the game folder.
+
+Building on Linux needs the headers of ALSA (`libasound2-dev` on Debian).
 
 ## Looking into the game files
 

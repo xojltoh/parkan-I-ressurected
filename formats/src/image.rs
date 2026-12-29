@@ -17,6 +17,7 @@ pub struct Image {
     pub pixels: Vec<u8>,
 }
 
+#[derive(Clone, Debug)]
 pub struct Palette {
     rgb: Vec<u8>,
 }

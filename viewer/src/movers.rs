@@ -9,16 +9,24 @@ const HALF_DOOR: i16 = 2;
 
 // Doors and lifts work by themselves here; in the game some need a button.
 const REACH: f32 = 260.0;
+const ROBOT_REACH: f32 = 200.0;
 /// Doors opened or closed per second, and trips of a lift.
 const DOOR_SPEED: f32 = 1.5;
 const LIFT_SPEED: f32 = 0.4;
 /// How far the feet may be from a lift to stand on it.
 const CONTACT: f32 = 24.0;
 
+// Sounds, by their numbers in `PARKAN.SCT`.
+const LIFT_STARTS: usize = 1;
+const LIFT_STOPS: usize = 2;
+const DOOR_OPENS: usize = 3;
+const DOOR_CLOSES: usize = 4;
+
 pub struct Mover {
     pub center: Point,
     /// From 0, a closed door or a raised lift, to 1.
     pub open: f32,
+    moving: bool,
     lift: Option<Lift>,
 }
 
@@ -44,16 +52,22 @@ pub struct Slide {
 impl Mover {
     #[cfg(test)]
     pub fn door(center: Point) -> Self {
-        Self { center, open: 0.0, lift: None }
+        Self { center, open: 0.0, moving: false, lift: None }
     }
 
-    /// Reacts to a player whose feet are at a place.
-    pub fn update(&mut self, feet: Point, seconds: f32) {
+    /// Reacts to a player whose feet are at a place, and to robots, who open
+    /// doors but do not use lifts. Returns the sound it makes.
+    pub fn update(&mut self, feet: Point, robots: &[Point], seconds: f32) -> Option<usize> {
         let away = subtract(feet, self.center);
         let near = away[0].hypot(away[1]) < REACH;
+        let is_lift = self.lift.is_some();
         let (target, speed) = match &mut self.lift {
             None => {
-                let near = near && away[2].abs() < REACH;
+                let near = near && away[2].abs() < REACH
+                    || robots.iter().any(|robot| {
+                        let away = subtract(*robot, self.center);
+                        dot(away, away) < ROBOT_REACH * ROBOT_REACH
+                    });
                 (f32::from(u8::from(near)), DOOR_SPEED)
             }
             Some(lift) => {
@@ -62,7 +76,16 @@ impl Mover {
             }
         };
         let step = speed * seconds;
-        self.open += (target - self.open).clamp(-step, step);
+        let change = (target - self.open).clamp(-step, step);
+        self.open += change;
+        let was_moving = std::mem::replace(&mut self.moving, change != 0.0);
+        match (was_moving, self.moving) {
+            (false, true) if is_lift => Some(LIFT_STARTS),
+            (true, false) if is_lift => Some(LIFT_STOPS),
+            (false, true) if change > 0.0 => Some(DOOR_OPENS),
+            (false, true) => Some(DOOR_CLOSES),
+            _ => None,
+        }
     }
 }
 
@@ -104,7 +127,7 @@ pub fn find(level: &Level) -> (Vec<Mover>, HashMap<usize, Slide>) {
         add_door(level, walls, movers.len(), &mut slides);
         let (low, size) = bounds(level, walls);
         let center = std::array::from_fn(|i| low[i] + size[i] / 2.0);
-        movers.push(Mover { center, open: 0.0, lift: None });
+        movers.push(Mover { center, open: 0.0, moving: false, lift: None });
     }
     for (i, floor) in level.floors.iter().enumerate() {
         if let Some([low, high]) = floor.lift {
@@ -119,7 +142,7 @@ pub fn find(level: &Level) -> (Vec<Mover>, HashMap<usize, Slide>) {
             let half_size = [size[0] / 2.0, size[1] / 2.0];
             let center = [corner[0] + half_size[0], corner[1] + half_size[1], high];
             let lift = Lift { low, high, half_size, target: 0.0, boarded: false };
-            movers.push(Mover { center, open: 0.0, lift: Some(lift) });
+            movers.push(Mover { center, open: 0.0, moving: false, lift: Some(lift) });
         }
     }
     (movers, slides)
@@ -243,12 +266,16 @@ mod tests {
     #[test]
     fn doors_open_nearby() {
         let mut door = Mover::door([0.0; 3]);
-        door.update([500.0, 0.0, 0.0], 1.0);
+        let far = [500.0, 0.0, 0.0];
+        assert_eq!(door.update(far, &[], 1.0), None);
         assert!(door.open < 1e-6);
-        door.update([100.0, 0.0, 0.0], 1.0);
+        assert_eq!(door.update([100.0, 0.0, 0.0], &[], 1.0), Some(DOOR_OPENS));
         assert!((door.open - 1.0).abs() < 1e-6);
-        door.update([100.0, 0.0, 900.0], 1.0);
+        assert_eq!(door.update([100.0, 0.0, 0.0], &[], 1.0), None);
+        assert_eq!(door.update([100.0, 0.0, 900.0], &[], 1.0), Some(DOOR_CLOSES));
         assert!(door.open < 1e-6);
+        door.update(far, &[[100.0, 0.0, 0.0]], 1.0);
+        assert!((door.open - 1.0).abs() < 1e-6, "a robot opens it");
     }
 
     /// A platform at 90 that goes from 0 to 100, with a side, a bottom and
@@ -284,7 +311,7 @@ mod tests {
         let lift = &mut movers[0];
         let mut stay = |place: Point| {
             for _ in 0..40 {
-                lift.update(place, 0.1);
+                lift.update(place, &[], 0.1);
             }
             lift.open
         };

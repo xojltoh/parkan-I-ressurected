@@ -95,14 +95,47 @@ With runs, a u32 offset for each row follows. A row is a series of u16 pixels
 to skip, u16 pixels to draw and their colors, ended by a u16 `0xffff`.
 Some `NGB` files are `Texm` textures (0 is transparent) or bitmaps instead.
 
-`PARKAN.SCT` in `TOOLS.LIB` is commented text that lists animations, objects
-with their size and behavior, and sounds.
+## Script: `PARKAN.SCT` in `TOOLS.LIB`
+
+Text with `//` comments: three tables, each a number of rows and the rows.
+
+- Animations: number, length (0: not used), library, first picture; the
+  number in its name counts up.
+- Prototypes of objects: number, frames, loop, width, height, scale (negative:
+  mirrored), delay, permanent, order, direction, animation (-1: none), ...
+  The size in units of the level is width times scale. Robots have eleven in
+  a row: running in eight directions (0 comes towards the viewer, 2 goes to
+  the left), breaking, attacking, and standing, whose eight pictures are the
+  directions.
+- Sounds: number, library, file in `WSOUND.LIB` (`-`: none), copies.
+
+## Models: `3D` in `OBJ3D.LIB`
+
+Text: number of vertices, scale, the vertices (second axis down), number of
+triangles, and a line for each: 3, its vertices, texture coordinates of each,
+a color that is always white and once lacks a value, and the texture in
+`TEXTUR3D.LIB`. Shots fly along their first axis.
+
+Items have numbers: 0-24 are `BOX01`-`BOX25`, 25 `BOX29`, 26-28 `WEAP1`-`WEAP3`,
+29 `BOX30`. In order: two rockets, four drones, spare parts, corpse, fuel,
+four professions, time key, repair kit, `a_fact1`, generator, nuclear gun,
+`a_fact2`, proton gun, `a_fact4`, long jumper, laser, radar, short jumper,
+penetrator, ammunition for the three other weapons.
+
+## Fonts: `NFT`
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 8 | u32 | height |
+| 16 | `Nft\0` | magic |
+| 32 | 256 times 2 u32 | offset in the file and width of each character |
+
+Glyphs are compressed like 8-bit BMP files (RLE8), the bottom row first.
+Color 0 is the shadow.
 
 ## Not decoded yet
 
-- `NFT`: fonts.
 - `LGT` (`LITE`): lighting, one per level in `BIN.LIB`.
-- `3D`: models as text. `WLD`, `EVE`, `ROB`: commented text, worlds, space
-  events and dialogue.
+- `EVE`, `ROB`: commented text, space events and dialogue.
 - `*.NAV`: video with Indeo 3 and 4 (`IV32`, `IV41`).
 - `*.DBN`: star map. `*.FAD`, `*.ALF`: probably shading and blending tables.

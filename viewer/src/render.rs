@@ -1,13 +1,19 @@
 //! A small software renderer: textured, lit polygons with a depth buffer.
 
-use crate::scene::{Scene, Texture, Vertex};
+use crate::scene::{Scene, Sprite, Surface, Texture, Vertex};
+use serde::{Deserialize, Serialize};
+use std::num::NonZero;
+use std::ops::Range;
+use std::thread;
 
+/// More hardly help, and other programs want to run as well.
+const MAX_THREADS: usize = 6;
 const NEAR: f32 = 4.0;
 const FRAMES_PER_SECOND: f32 = 8.0;
 
 pub type Point = [f32; 3];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Camera {
     pub position: Point,
     /// Radians, counterclockwise from the first axis when seen from above.
@@ -36,6 +42,14 @@ pub struct Frame {
     depth: Vec<f32>,
 }
 
+/// What moves around in a level and is not part of it.
+#[derive(Default)]
+pub struct Actors<'a> {
+    pub textures: &'a [Texture],
+    pub sprites: Vec<Sprite>,
+    pub surfaces: Vec<Surface>,
+}
+
 /// A corner in camera space: to the right, down, and ahead.
 #[derive(Clone, Copy)]
 struct Seen {
@@ -62,9 +76,17 @@ impl Frame {
 
     /// Nothing is drawn darker than `min_light`, from 0 to 1. Animations show
     /// the state after `seconds`.
-    pub fn draw(&mut self, scene: &Scene, camera: &Camera, min_light: f32, seconds: f32) {
+    pub fn draw(
+        &mut self,
+        scene: &Scene,
+        actors: &Actors,
+        camera: &Camera,
+        min_light: f32,
+        seconds: f32,
+    ) {
         self.pixels.fill(0);
         self.depth.fill(0.0);
+        let mut view = View::new(camera, self.width, self.height);
         for surface in &scene.surfaces {
             let offset = scene.offset(surface.slide);
             let corners = surface.corners.iter().map(|corner| Vertex {
@@ -73,102 +95,174 @@ impl Frame {
                 ..*corner
             });
             let texture = &scene.textures[surface.texture];
-            self.polygon(corners, texture, surface.texel_density, camera, false);
+            view.polygon(corners, texture, surface.texel_density, false);
         }
-        let right = camera.right();
+        for surface in &actors.surfaces {
+            let texture = &actors.textures[surface.texture];
+            let corners = surface.corners.iter().copied();
+            view.polygon(corners, texture, surface.texel_density, false);
+        }
+        let sprites = scene.sprites.iter().map(|sprite| (sprite, scene.textures.as_slice()));
+        let sprites = sprites.chain(actors.sprites.iter().map(|sprite| (sprite, actors.textures)));
         // Glowing ones last, as they do not hide what is behind them.
-        let (glowing, solid): (Vec<_>, Vec<_>) = scene.sprites.iter().partition(|s| s.glow);
-        for sprite in solid.into_iter().chain(glowing) {
+        let (glowing, solid): (Vec<_>, Vec<_>) = sprites.partition(|(sprite, _)| sprite.glow);
+        for (sprite, textures) in solid.into_iter().chain(glowing) {
             let frame = (seconds * FRAMES_PER_SECOND) as usize % sprite.frames.len();
-            let texture = &scene.textures[sprite.frames[frame]];
-            let half = sprite.size / 2.0;
-            let corners = [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)].map(|(x, z)| {
-                let [cx, cy, cz] = sprite.center;
-                // Not quite to the edge, where the texture starts over.
-                let uv = [x, -z].map(|side: f32| 0.5 + side * 0.499);
-                let position = [cx + right[0] * x * half, cy + right[1] * x * half, cz + z * half];
-                Vertex { position, uv, light: 1.0 }
-            });
-            self.polygon(
-                corners.into_iter(),
-                texture,
-                texture.width() / sprite.size,
-                camera,
-                sprite.glow,
-            );
+            view.sprite(sprite, &textures[sprite.frames[frame]]);
         }
+        self.paint(&view.triangles);
+    }
+
+    /// Each thread paints its own rows.
+    fn paint(&mut self, triangles: &[Triangle]) {
+        let threads = thread::available_parallelism().map_or(1, NonZero::get).min(MAX_THREADS);
+        let rows = self.height.div_ceil(threads).max(1);
+        let size = (rows * self.width).max(1);
+        let bands = self.pixels.chunks_mut(size).zip(self.depth.chunks_mut(size)).enumerate();
+        thread::scope(|scope| {
+            for (i, (pixels, depth)) in bands {
+                let mut band = Band { top: i * rows, width: self.width, pixels, depth };
+                scope.spawn(move || triangles.iter().for_each(|triangle| band.paint(triangle)));
+            }
+        });
+    }
+}
+
+/// Turns polygons into triangles on the screen.
+struct View<'a> {
+    position: Point,
+    /// Right, down, and ahead.
+    axes: [Point; 3],
+    width: f32,
+    height: f32,
+    focal: f32,
+    triangles: Vec<Triangle<'a>>,
+}
+
+struct Triangle<'a> {
+    corners: [Projected; 3],
+    texture: &'a Texture,
+    /// Texels per pixel at a distance of 1.
+    density: f32,
+    glow: bool,
+}
+
+impl<'a> View<'a> {
+    fn new(camera: &Camera, width: usize, height: usize) -> Self {
+        let (forward, right) = (camera.forward(), camera.right());
+        Self {
+            position: camera.position,
+            axes: [right, cross(forward, right), forward],
+            width: width as f32,
+            height: height as f32,
+            // A vertical field of view of 74 degrees, like 90 across at 4:3.
+            focal: height as f32 * 0.5 / 0.75,
+            triangles: Vec::new(),
+        }
+    }
+
+    fn sprite(&mut self, sprite: &Sprite, texture: &'a Texture) {
+        let right = self.axes[0];
+        let across = if sprite.mirrored { -1.0 } else { 1.0 };
+        let half = sprite.size / 2.0;
+        let corners = [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)].map(|(x, z)| {
+            let [cx, cy, cz] = sprite.center;
+            // Not quite to the edge, where the texture starts over.
+            let uv = [x * across, -z].map(|side: f32| 0.5 + side * 0.499);
+            let position = [cx + right[0] * x * half, cy + right[1] * x * half, cz + z * half];
+            Vertex { position, uv, light: 1.0 }
+        });
+        let density = texture.width() / sprite.size;
+        self.polygon(corners.into_iter(), texture, density, sprite.glow);
     }
 
     fn polygon(
         &mut self,
         corners: impl Iterator<Item = Vertex>,
-        texture: &Texture,
+        texture: &'a Texture,
         texel_density: f32,
-        camera: &Camera,
         glow: bool,
     ) {
-        let (forward, right) = (camera.forward(), camera.right());
-        let down = cross(forward, right);
-        // A vertical field of view of 74 degrees, like 90 across at 4:3.
-        let focal = self.height as f32 * 0.5 / 0.75;
         let points = corners.map(|corner| {
-            let offset = subtract(corner.position, camera.position);
+            let offset = subtract(corner.position, self.position);
             Seen {
-                position: [right, down, forward].map(|axis| dot(axis, offset)),
+                position: self.axes.map(|axis| dot(axis, offset)),
                 uv: corner.uv,
                 light: corner.light,
             }
         });
         let polygon = clip(&points.collect::<Vec<_>>());
-        let projected: Vec<_> = polygon.iter().map(|p| self.project(p, focal)).collect();
-        if let Some((first, rest)) = projected.split_first() {
-            for pair in rest.windows(2) {
-                self.triangle([*first, pair[0], pair[1]], texture, texel_density / focal, glow);
-            }
-        }
+        let projected: Vec<_> = polygon.iter().map(|point| self.project(point)).collect();
+        let Some((first, rest)) = projected.split_first() else { return };
+        let density = texel_density / self.focal;
+        self.triangles.extend(rest.windows(2).map(|pair| Triangle {
+            corners: [*first, pair[0], pair[1]],
+            texture,
+            density,
+            glow,
+        }));
     }
 
-    fn project(&self, point: &Seen, focal: f32) -> Projected {
+    fn project(&self, point: &Seen) -> Projected {
         let [right, down, ahead] = point.position;
         let inverse = 1.0 / ahead;
         Projected {
-            x: self.width as f32 * 0.5 + right * inverse * focal,
-            y: self.height as f32 * 0.5 + down * inverse * focal,
+            x: self.width * 0.5 + right * inverse * self.focal,
+            y: self.height * 0.5 + down * inverse * self.focal,
             values: [1.0, point.uv[0], point.uv[1], point.light].map(|v| v * inverse),
         }
     }
+}
 
-    fn triangle(&mut self, p: [Projected; 3], texture: &Texture, density: f32, glow: bool) {
+/// Some rows of a frame.
+struct Band<'a> {
+    top: usize,
+    width: usize,
+    pixels: &'a mut [u32],
+    depth: &'a mut [f32],
+}
+
+impl Band<'_> {
+    fn paint(&mut self, triangle: &Triangle) {
+        let p = &triangle.corners;
         let area = edge(&p[0], &p[1], p[2].x, p[2].y);
         if area.abs() < 1e-6 {
             return;
         }
+        let bottom = self.top + self.pixels.len() / self.width;
+        let ys = span(p.map(|p| p.y), bottom);
         let xs = span(p.map(|p| p.x), self.width);
-        let ys = span(p.map(|p| p.y), self.height);
-        for y in ys {
-            for x in xs.clone() {
-                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                let weights = [
+        let slopes = [(1, 2), (2, 0), (0, 1)].map(|(a, b)| (p[a].y - p[b].y) / area);
+        for y in ys.start.max(self.top)..ys.end {
+            let py = y as f32 + 0.5;
+            let weights = |x: usize| {
+                let px = x as f32 + 0.5;
+                [
                     edge(&p[1], &p[2], px, py) / area,
                     edge(&p[2], &p[0], px, py) / area,
                     edge(&p[0], &p[1], px, py) / area,
-                ];
+                ]
+            };
+            let row = (y - self.top) * self.width;
+            for x in covered(&xs, weights(xs.start), slopes) {
+                let weights = weights(x);
                 // Triangles of a polygon share this edge; light must not be added twice.
-                let shared = glow && weights[2] <= 0.0;
+                let shared = triangle.glow && weights[2] <= 0.0;
                 if shared || weights.iter().any(|&w| w < 0.0) {
                     continue;
                 }
                 let value = |i: usize| (0..3).map(|c| weights[c] * p[c].values[i]).sum::<f32>();
                 let inverse = value(0);
-                let at = y * self.width + x;
+                let at = row + x;
                 if inverse <= self.depth[at] {
                     continue;
                 }
                 let distance = 1.0 / inverse;
                 let (u, v) = (value(1) * distance, value(2) * distance);
-                let Some(color) = texture.sample(u, v, density * distance) else { continue };
+                let texel = triangle.texture.sample(u, v, triangle.density * distance);
+                let Some(color) = texel else { continue };
                 let color = shade(color, value(3) * distance);
-                if glow {
+                if triangle.glow {
                     self.pixels[at] = add(self.pixels[at], color);
                 } else {
                     self.depth[at] = inverse;
@@ -179,8 +273,24 @@ impl Frame {
     }
 }
 
+/// The part of a row where no weight is negative, given the weights at its
+/// start and how they grow; up to a few pixels more on each side.
+fn covered(xs: &Range<usize>, start: [f32; 3], slopes: [f32; 3]) -> Range<usize> {
+    let (mut low, mut high) = (0.0_f32, xs.len() as f32);
+    for (weight, slope) in start.into_iter().zip(slopes) {
+        if slope > 0.0 {
+            low = low.max(-weight / slope - 2.0);
+        } else if slope < 0.0 {
+            high = high.min(-weight / slope + 3.0);
+        } else if weight < 0.0 {
+            return 0..0;
+        }
+    }
+    xs.start + low as usize..xs.start + high.max(0.0) as usize
+}
+
 /// Pixels whose centres may lie between the smallest and largest value.
-fn span(values: [f32; 3], size: usize) -> std::ops::Range<usize> {
+fn span(values: [f32; 3], size: usize) -> Range<usize> {
     let low = values.into_iter().fold(f32::INFINITY, f32::min).max(0.0);
     let high = values.into_iter().fold(0.0, f32::max).min(size as f32);
     low as usize..high.ceil() as usize
@@ -261,7 +371,8 @@ mod tests {
     fn center_lit(surfaces: Vec<Surface>, camera: &Camera, min_light: f32) -> u32 {
         let textures = vec![Texture::solid([200, 0, 0]), Texture::solid([0, 200, 0])];
         let mut frame = Frame::new(9, 9);
-        frame.draw(&Scene { surfaces, textures, ..Scene::default() }, camera, min_light, 0.0);
+        let scene = Scene { surfaces, textures, ..Scene::default() };
+        frame.draw(&scene, &Actors::default(), camera, min_light, 0.0);
         frame.pixels[4 * 9 + 4]
     }
 
@@ -274,6 +385,17 @@ mod tests {
         assert_eq!(center(vec![far(), near()], &CAMERA), 0x00c8_0000);
         assert_eq!(center(vec![wall(50.0, 0, 0.5)], &CAMERA), 0x0064_0000);
         assert_eq!(center_lit(vec![wall(50.0, 0, 0.5)], &CAMERA, 1.0), 0x00c8_0000);
+    }
+
+    #[test]
+    fn rows_are_limited_to_the_triangle() {
+        // Zero at 10, at 20, and nowhere.
+        let weights = |x: f32| [(x - 10.0) / 10.0, (20.0 - x) / 10.0, 1.0];
+        let slopes = [0.1, -0.1, 0.0];
+        let row = covered(&(5..100), weights(5.0), slopes);
+        assert!((7..=10).contains(&row.start) && (21..=24).contains(&row.end), "{row:?}");
+        assert_eq!(covered(&(12..15), weights(12.0), slopes), 12..15);
+        assert!(covered(&(0..100), [-1.0; 3], [0.0; 3]).is_empty());
     }
 
     #[test]
@@ -315,12 +437,13 @@ mod tests {
                 size: 40.0,
                 frames: vec![0, 1],
                 glow: false,
+                mirrored: false,
             }],
             ..Scene::default()
         };
         let mut frame = Frame::new(9, 9);
         let mut center = |scene: &Scene, seconds| {
-            frame.draw(scene, &CAMERA, 0.0, seconds);
+            frame.draw(scene, &Actors::default(), &CAMERA, 0.0, seconds);
             frame.pixels[4 * 9 + 4]
         };
         assert_eq!(center(&scene, 1.0 / FRAMES_PER_SECOND), 0x00c8_0000);

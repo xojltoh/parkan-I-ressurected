@@ -3,9 +3,12 @@
 //! See `docs/formats.md` for the layouts.
 
 pub mod archive;
+pub mod font;
 pub mod image;
 pub mod level;
 mod lzhuf;
 mod lzss;
+pub mod model;
+pub mod script;
 pub mod sprite;
 pub mod world;
