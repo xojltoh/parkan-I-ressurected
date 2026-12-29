@@ -1,0 +1,43 @@
+# Parkan resurrected
+
+*Parkan: The Imperial Chronicles* (GOG 2.0.0.6) as native programs in Rust.
+Wine is not an option. Two crates:
+
+- `formats`: readers for the game's data files, for the native engine to come,
+  and the inspection tool `parkan-data`. See `docs/formats.md`, `docs/roadmap.md`.
+- `launcher`: keeps several locales in one game folder; starts the original
+  game on Windows only.
+
+## Commands
+
+    cargo build
+    cargo test
+    cargo clippy --all-targets -- -D warnings
+    cargo fmt --check
+
+All must pass before a change is done.
+
+## Code map (`launcher/src`)
+
+- `main.rs` command line; takes the installation lock for anything that writes
+- `import.rs` builds a managed folder from installed games, adds locales
+- `locale.rs` switching (journaled renames), verify, remove
+- `state.rs` `parkan-launcher/state.json`
+- `layout.rs` paths inside a managed folder, lock
+- `fsx.rs` hashing, walking, atomic writes
+- `platform.rs` starts the original game (Windows)
+- `testing.rs` miniature game folders for tests
+
+## Rules
+
+- Never modify a source installation. Never delete or overwrite a file the
+  launcher does not track (saves and mods live in the game folder).
+- Every multi-step change must survive being killed at any point: copy first,
+  then save the state atomically, or write a journal before moving files.
+- File names are compared case-insensitively (`MANUAL.pdf` / `manual.PDF`).
+- Tests use `testing::Fixture`; never commit game files.
+- `unsafe` is forbidden.
+- Parsers treat files as untrusted: errors, never panics. Check a new parser
+  against every matching file of a real installation, and look at the result.
+
+Reverse-engineering notes on the game's music: `docs/music.md`.
