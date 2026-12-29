@@ -38,7 +38,8 @@ also run the tests that need an original installation:
   `light.rs` light on walls and floors; `render.rs` drawing
 - `passage.rs` the level behind an open gate, seen and shot into from here
 - `walk.rs` collision; `movers.rs` doors and lifts
-- `game.rs` weapons, items, health; `robot.rs` behavior of robots
+- `game.rs` weapons, items, health; `robot.rs` behavior of robots;
+  `speech.rs` what they say
 - `assets.rs` pictures and models of what moves; `hud.rs`, `sound.rs`
 
 `original.rs` plays all levels of a real installation without a window.

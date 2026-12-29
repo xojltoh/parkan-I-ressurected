@@ -23,6 +23,7 @@ mod scene;
 mod session;
 mod sky;
 mod sound;
+mod speech;
 mod starchart;
 mod terminal;
 mod voyage;

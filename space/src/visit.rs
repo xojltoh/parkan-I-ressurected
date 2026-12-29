@@ -2,6 +2,7 @@
 //! what is for sale, and what is different afterwards.
 
 use crate::campaign::{Campaign, KEY, LARGE_JUMPER, SMALL_JUMPER};
+use crate::contact::LAST_NEWS;
 use crate::economy::{self, CORPSE, FIRST_RARE, GEOLOGIST, SCIENTIST};
 use crate::flight::{BodyKind, CLANS, EMBRYO, Event, FUEL, HATE, ITEMS, ShipId, damage};
 use crate::galaxy::{EMPTY, PARKAN};
@@ -9,6 +10,7 @@ use crate::mission::{Mission, Task};
 use crate::names::ITEM_LIST;
 use crate::player::WHOLE;
 use crate::story::KOSTIN;
+use parkan_formats::dialogue::Topic;
 use serde::{Deserialize, Serialize};
 
 const STATIONS: u8 = 23;
@@ -459,6 +461,27 @@ impl Campaign {
             (item, self.stores[planet].count(item), price, pay)
         });
         goods.filter(|(_, _, price, pay)| price.is_some() || pay.is_some()).collect()
+    }
+
+    /// What robots talk about; nothing in a ship.
+    pub fn topics(&self, stay: &Stay) -> Option<Vec<Topic>> {
+        let number = match stay.place {
+            Place::Ship(_) => return None,
+            Place::Moon(..) => return Some(Vec::new()),
+            Place::Planet(_, number) => number,
+        };
+        let planet = &self.map.planets[number];
+        let has_embryos = self.flight.player.items[EMBRYO] > 0;
+        let sells_news = !stay.own && self.has_news() && self.story.step < LAST_NEWS;
+        let topics = [
+            (Topic::WantsRobots, has_embryos && self.wants(stay, number, EMBRYO)),
+            (Topic::Mission, stay.mission.is_some()),
+            (Topic::Repair, self.repair_price(stay).is_some_and(|price| price > 0)),
+            (Topic::Missiles, planet.plant >= 2),
+            (Topic::Drones, planet.plant >= 4),
+            (Topic::Information, sells_news),
+        ];
+        Some(topics.into_iter().filter_map(|(topic, applies)| applies.then_some(topic)).collect())
     }
 
     /// Buys one of a thing, or as much fuel as fits a can.

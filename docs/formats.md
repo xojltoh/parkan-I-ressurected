@@ -166,6 +166,11 @@ Text, a file for each clan and language. 21 sections of a number of lines, a
 name and the lines: under fire, on a ship (enemy, neutral, friend each), on a
 planet (enemy), and seven topics on a planet (neutral and friend each).
 
+From `41b5d0` in `PARKAN.EXE`: on a planet, neutrals and friends choose from
+the lines of all topics that apply, and those of the last topic. When the
+original shows them is not known; here a robot in sight says one now and then,
+and some complain when hit (`speech.rs`).
+
 ## Models of ships: `*.3D` in `SP3DOB.LIB`
 
 As the other models, with textures from `SP3DTEXT.LIB`. The number is the

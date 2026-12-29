@@ -12,6 +12,7 @@ use crate::library::{find_file, open_archive};
 use crate::render::Frame;
 use crate::session::{Session, seed};
 use crate::sky::Sky;
+use crate::speech::Speech;
 use crate::starchart::Chart;
 use crate::terminal::Terminal;
 use anyhow::{Context, Result};
@@ -388,6 +389,8 @@ impl Voyage {
     pub fn go_aboard(&mut self, session: &mut Session, stay: Stay) -> Result<()> {
         let relation = self.state.campaign.flight.relations[usize::from(stay.clan)];
         session.visit(&stay, relation)?;
+        let topics = self.state.campaign.topics(&stay);
+        session.game.speech = Speech::open(&self.folder, stay.clan, topics.as_deref())?;
         let name = self.name(&stay);
         session.game.say(format!("{name}. THE COMPUTER IS FURTHER INSIDE"));
         let film = self.arrival_film(&stay);

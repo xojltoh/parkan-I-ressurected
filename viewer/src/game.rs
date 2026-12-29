@@ -5,6 +5,7 @@ use crate::passage::Passage;
 use crate::render::{Actors, Camera, Light, Point, dot, subtract};
 use crate::robot::{self, KINDS, Robot, SMALLEST};
 use crate::scene::{Gate, Scene, Sprite};
+use crate::speech::{Feeling, Speech};
 use crate::walk::{EYE_HEIGHT, obstacle};
 use parkan_formats::image::Palette;
 use parkan_space::names::ITEM_LIST;
@@ -52,6 +53,8 @@ const FRIENDLY: i32 = 100;
 const PROVOKED: i32 = -20;
 /// Below this mood robots may attack.
 const HOSTILE: i32 = -5;
+/// How far robots are heard.
+const HEARING: f32 = 700.0;
 
 // Items, by the numbers the game gives them.
 const FUEL: usize = 8;
@@ -176,6 +179,9 @@ pub struct Game {
     /// Without it, levels are filled as they allow.
     #[serde(default)]
     crew: Option<Crew>,
+    /// What robots say here.
+    #[serde(default)]
+    pub speech: Speech,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -299,6 +305,7 @@ impl Game {
             noises: Vec::new(),
             message: None,
             fight: 0.0,
+            speech: Speech::default(),
             random: Random::new(seed),
             mood: START_MOOD,
             is_provoked: false,
@@ -522,6 +529,10 @@ impl Game {
         let level = self.level.clone();
         let here = Room { level: &level, scene, passage: None };
         self.move_robots(here, (!self.is_over()).then_some(body), seconds);
+        self.speech.wait(seconds);
+        if !self.is_over() {
+            self.hear_robots(scene, camera.position);
+        }
         for passage in passages {
             let room =
                 Room { level: &passage.level, scene: &passage.scene, passage: Some(passage) };
@@ -609,6 +620,26 @@ impl Game {
         *self.population(room.level) = population;
     }
 
+    /// Lets a robot nearby say something, if there is nothing else to read.
+    fn hear_robots(&mut self, scene: &Scene, ear: Point) {
+        if self.message.is_some() || !self.speech.may_speak() {
+            return;
+        }
+        let near = |robot: &&Robot| {
+            let body = robot.body();
+            let [x, y, z] = body.feet;
+            let head = [x, y, z + body.height];
+            let away = subtract(head, ear);
+            dot(away, away) < HEARING * HEARING && obstacle(scene, ear, head).is_none()
+        };
+        let is_heard = self.levels.get(&self.level).and_then(|l| working(l).find(near)).is_some();
+        if is_heard
+            && let Some(line) = self.speech.greet(Feeling::new(self.temper()), &mut self.random)
+        {
+            self.say(line);
+        }
+    }
+
     fn move_shots(&mut self, here: Room, passages: &[Passage], player: Body, seconds: f32) {
         let mut shots = std::mem::take(&mut self.shots);
         shots.retain_mut(|shot| {
@@ -691,6 +722,10 @@ impl Game {
             level.robots.iter_mut().for_each(|robot| robot.notice(shooter));
         }
         if !is_broken {
+            let feeling = Feeling::new(self.mood);
+            if let Some(line) = self.speech.complain(feeling, &mut self.random) {
+                self.say(line);
+            }
             return;
         }
         let place = Some(room.heard(feet));

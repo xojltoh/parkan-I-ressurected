@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// The computer has to work this well for a contact.
 const WORKS: i32 = 5;
 const FRIEND: i32 = 5;
-const LAST_NEWS: u32 = 11;
+pub(crate) const LAST_NEWS: u32 = 11;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Offer {

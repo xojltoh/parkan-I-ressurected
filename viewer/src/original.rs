@@ -551,6 +551,62 @@ fn the_menu_is_drawn() -> Result<()> {
     Ok(())
 }
 
+/// Robots of every clan have something to say, and complain when hit.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn robots_speak() -> Result<()> {
+    use crate::speech::{Feeling, Speech};
+    use parkan_formats::dialogue::Topic;
+    use parkan_space::random::Random;
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut random = Random::new(7);
+    for clan in 0..9 {
+        for topics in [None, Some([Topic::Mission, Topic::Repair].as_slice())] {
+            for feeling in [Feeling::Bad, Feeling::Neutral, Feeling::Good] {
+                let mut speech = Speech::open(&game, clan, topics)?;
+                speech.wait(60.0);
+                speech.greet(feeling, &mut random).context("silence")?;
+                speech.wait(60.0);
+                speech.complain(feeling, &mut random).context("no complaint")?;
+            }
+        }
+    }
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let campaign = &mut voyage.state.campaign;
+    let ship = *campaign.flight.ships.keys().next().context("no ships")?;
+    let mut stay = campaign.board(ship).context("no ship")?;
+    (stay.world, stay.robots) = ("LAB1".to_owned(), 50);
+    voyage.go_aboard(&mut session, stay)?;
+    voyage.films.stop();
+    // Where one lands nobody is.
+    let mut speech = session.game.speech.clone();
+    speech.wait(60.0);
+    ensure!(speech.greet(Feeling::Neutral, &mut random).is_some(), "no lines for the visit");
+    let mut tries = 0;
+    while session.game.robot_places().is_empty() {
+        session.change_level(false)?;
+        tries += 1;
+        ensure!(tries < 100, "no robots");
+    }
+    session.game.speech = speech;
+    let mut frame = Frame::new(640, 480);
+    let robot = session.game.robot_places()[0];
+    session.camera.position = [robot[0], robot[1], robot[2] + 160.0];
+    let arrival = session.game.message().map(str::to_owned);
+    for _ in 0..25 * 20 {
+        session.advance(Controls::default(), 0.04)?;
+        let message = session.game.message().map(str::to_owned);
+        if message.is_some() && message != arrival {
+            println!("{message:?}");
+            session.draw(&mut frame, 0.0);
+            return picture("robot-speaks", &frame);
+        }
+    }
+    anyhow::bail!("nobody speaks")
+}
+
 /// Every clan has a face that speaks.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
