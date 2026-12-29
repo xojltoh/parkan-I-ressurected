@@ -3,6 +3,7 @@
 //! See `docs/formats.md` for the layouts.
 
 pub mod archive;
+pub mod dialogue;
 pub mod font;
 pub mod image;
 pub mod level;
@@ -10,6 +11,8 @@ pub mod lighting;
 mod lzhuf;
 mod lzss;
 pub mod model;
+pub mod scenario;
 pub mod script;
 pub mod sprite;
+pub mod starmap;
 pub mod world;

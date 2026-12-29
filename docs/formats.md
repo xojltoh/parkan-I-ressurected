@@ -57,8 +57,8 @@ lists, each a u16 count followed by its records, packed:
   | 66 or 80 | 4 times 3 f32 | corner light, only the first number; `LGT` is better |
 
   Walls have the number of their door at 60, or -1. Kind 1 is a single door, 2
-  half of a double one, 5 their other sides, 50 and up a gate to another
-  level. Floors of kind 10 to 29 are lifts: at 64 are f32 lowest and highest
+  half of a double one, 5 their other sides, 50 to 59 a gate to another
+  level: a door that rises and has no number at 60. Floors of kind 10 to 29 are lifts: at 64 are f32 lowest and highest
   position, current position and speed, times 70. Walls of kind 4 are a lift's
   sides, floors of kind 35 its bottom and the pit.
 
@@ -76,6 +76,42 @@ A node is a plane (4 f32: normal, distance), its references, and for each of
 two children the child's number of references (0: no child) and the child.
 References beyond the number of walls are not understood. Not needed by the
 viewer, which uses a depth buffer.
+
+## Galaxy: `STARSEC0.DBN`, `STARSEC1.DBN`
+
+An image of the game's memory from `4690d0`, 212908 bytes. The first one is
+where a game starts; the game makes it up if it is missing, so new
+installations have none. The second is what lies behind the teleport. Each table is preceded by its number of
+records. Those whose place matters (`formats/src/starmap.rs` has the fields):
+
+| Offset | Size | Table |
+|---|---|---|
+| 0 | 16 | stars seen from afar; the systems come first |
+| 8114 | 64 | systems; at 8118 how many of them, the last, are hidden |
+| 10630 | 68 | planets |
+| 18b04 | 36 | satellites |
+| 1d158 | 4 | groups: the number of the name of each |
+
+Ships, their places and the player's items follow; the game replaces most of
+them when a system is entered.
+
+## Meetings: `*.EVE` in `SPSCENAR.LIB`
+
+Text, `SCENAE` in English and `SCENAR` in Russian. The number of events, then
+for each, one number a line: what triggers it, whether it is active from the
+start, the delay in seconds, ships to create and a table of them, whether
+ships leave or vanish, which, and lines to say.
+
+## Dialogue: `*.ROB` in `SPDIALOG.LIB`
+
+Text, a file for each clan and language. 21 sections of a number of lines, a
+name and the lines: under fire, on a ship (enemy, neutral, friend each), on a
+planet (enemy), and seven topics on a planet (neutral and friend each).
+
+## Models of ships: `*.3D` in `SP3DOB.LIB`
+
+As the other models, with textures from `SP3DTEXT.LIB`. The number is the
+class of the ship.
 
 ## Worlds: `*.WLD` in `WLD.LIB`
 

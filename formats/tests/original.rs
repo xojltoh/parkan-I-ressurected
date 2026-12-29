@@ -1,22 +1,36 @@
 //! Reads every file of an original installation. Run with
 //! `PARKAN="path/to/Parkan" cargo test -- --ignored`.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use parkan_formats::archive::Archive;
+use parkan_formats::dialogue::Dialogue;
 use parkan_formats::font::Font;
 use parkan_formats::image::{is_texture, parse_texture};
 use parkan_formats::level::Level;
 use parkan_formats::lighting::Lighting;
 use parkan_formats::model::Model;
+use parkan_formats::scenario;
 use parkan_formats::script::Script;
 use parkan_formats::sprite::{Sprite, is_sprite};
+use parkan_formats::starmap::StarMap;
 use parkan_formats::world::World;
 use std::path::PathBuf;
 use std::{env, fs};
 
-fn archive(name: &str) -> Result<Archive> {
+/// Names have a different case in different editions.
+fn read(name: &str) -> Result<Vec<u8>> {
     let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
-    Archive::parse(fs::read(game.join(name)).with_context(|| name.to_owned())?)
+    for entry in fs::read_dir(game)? {
+        let entry = entry?;
+        if entry.file_name().eq_ignore_ascii_case(name) {
+            return fs::read(entry.path()).with_context(|| name.to_owned());
+        }
+    }
+    bail!("no {name}")
+}
+
+fn archive(name: &str) -> Result<Archive> {
+    Archive::parse(read(name)?).with_context(|| name.to_owned())
 }
 
 /// Parses all entries with an extension; returns how many there were.
@@ -94,5 +108,26 @@ fn the_script_names_existing_files() -> Result<()> {
     }
     // Left over; no prototype uses them.
     assert_eq!(missing, ["EXPL10.NGB", "EXPL11.NGB", "EXPL12.NGB"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs an original installation"]
+fn data_of_the_space_game() -> Result<()> {
+    assert_eq!(all("SP3DOB.LIB", ".3D", Model::parse)?, 19);
+    assert_eq!(all("SPSCENAR.LIB", ".EVE", scenario::parse)?, 10);
+    assert_eq!(all("SPDIALOG.LIB", ".ROB", Dialogue::parse)?, 18);
+    let map = StarMap::parse(&read("STARSEC1.DBN")?)?;
+    assert_eq!((map.systems.len(), map.planets.len()), (281, 449));
+    // The game makes this one up when it is first played.
+    let start = read("STARSEC0.DBN").ok().map(|data| StarMap::parse(&data)).transpose()?;
+    for map in start.iter().chain([&map]) {
+        for (i, system) in map.systems.iter().enumerate() {
+            assert!(system.planets.clone().all(|planet| map.planets[planet].system == i));
+        }
+        for (i, planet) in map.planets.iter().enumerate() {
+            assert!(planet.satellites.clone().all(|moon| map.satellites[moon].planet == i));
+        }
+    }
     Ok(())
 }
