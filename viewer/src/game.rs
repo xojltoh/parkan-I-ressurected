@@ -145,6 +145,8 @@ pub struct Player {
 struct Population {
     robots: Vec<Robot>,
     items: Vec<Item>,
+    /// Not in games saved before lamps could break.
+    #[serde(default)]
     broken_lamps: Vec<usize>,
 }
 
