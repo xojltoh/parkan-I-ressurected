@@ -1,0 +1,387 @@
+//! The player's ship: energy, damage, weapons and what it carries.
+
+use crate::class::GUN_POWER;
+use crate::flight::{EMBRYO, Event, Flight, ITEMS, Owner, Target};
+use crate::random::Random;
+use crate::vector::{Frame, Vector, add, dot, scale, subtract, unit};
+use serde::{Deserialize, Serialize};
+
+pub const SYSTEMS: usize = 8;
+/// What a system is worth when it is whole.
+pub const WHOLE: i32 = 15;
+/// Systems at or below do not work well, and only a plant repairs them.
+const FAILING: i32 = 3;
+const WORN: i32 = 5;
+pub const MAX_DRONES: u32 = 6;
+
+/// Numbers of systems.
+pub mod system {
+    pub const SHIELD: usize = 0;
+    pub const GUN: usize = 1;
+    pub const RADAR: usize = 2;
+    pub const ENGINE: usize = 3;
+    pub const HULL: usize = 4;
+    pub const LIFE: usize = 5;
+}
+
+// Items.
+const FIRST_DRONE: usize = 2;
+const DRONES: usize = 4;
+pub const FUEL: usize = 8;
+const RECOVERY_UNIT: usize = 14;
+const POWER_GENERATOR: usize = 16;
+const NUCLEAR_GUN: usize = 17;
+const PROTON_GUN: usize = 19;
+const LASER_GUN: usize = 22;
+const LASER: usize = 3;
+const MISSILE_ITEMS: [usize; 2] = [0, 1];
+
+/// Energy one shot takes.
+const SHOT_ENERGY: i32 = 5;
+const MISSILE_PAUSE: u64 = 40;
+const MINE_PAUSE: u64 = 30;
+/// A quarter turn has this many steps, and ships turn up to twelve per tick.
+const TURN_STEP: f64 = 1.570_75 / 640.0;
+const FASTEST_TURN: f64 = 12.0;
+/// With the autopilot, which also lets the time pass faster.
+const AUTOPILOT_SPEED: i32 = 4000;
+const AUTOPILOT_TURN: f64 = 0.06;
+/// How far from the middle of a body the autopilot stops, in radii.
+const STOP: f64 = 4.0;
+
+#[allow(clippy::struct_excessive_bools, reason = "each is a key")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Controls {
+    /// To the right, down and clockwise, from -1 to 1.
+    pub turn: Vector,
+    pub faster: i32,
+    pub boost: bool,
+    pub fire: bool,
+    pub missile: bool,
+    pub mine: bool,
+    pub dock: bool,
+}
+
+/// How energy is shared out: shield, gun, radar, engine.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Shares(pub [u8; 4]);
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Player {
+    pub position: Vector,
+    pub frame: Frame,
+    pub speed: i32,
+    /// The speed wanted.
+    pub throttle: i32,
+    pub shield: i32,
+    pub systems: [i32; SYSTEMS],
+    pub shares: Shares,
+    /// Energy ready for the gun.
+    pub charge: i32,
+    pub items: [u32; ITEMS],
+    pub missile: usize,
+    pub target: Option<Target>,
+    pub autopilot: bool,
+    spin: Vector,
+    next_shot: u64,
+    next_missile: u64,
+    next_mine: u64,
+    next_charge: u64,
+    next_shield: u64,
+    next_repair: [u64; SYSTEMS],
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        let mut items = [0; ITEMS];
+        for (item, count) in [(0, 4), (1, 4), (FIRST_DRONE, 1), (EMBRYO, 2), (FUEL, 250)] {
+            items[item] = count;
+        }
+        Self {
+            position: [0.0; 3],
+            frame: Frame::default(),
+            speed: 0,
+            throttle: 0,
+            shield: 5,
+            systems: [WHOLE; SYSTEMS],
+            shares: Shares([1; 4]),
+            charge: 0,
+            items,
+            missile: 0,
+            target: None,
+            autopilot: false,
+            spin: [0.0; 3],
+            next_shot: 0,
+            next_missile: 0,
+            next_mine: 0,
+            next_charge: 0,
+            next_shield: 0,
+            next_repair: [0; SYSTEMS],
+        }
+    }
+}
+
+impl Player {
+    pub fn is_dead(&self) -> bool {
+        self.systems[system::HULL] <= 0 || self.systems[system::LIFE] <= 0
+    }
+
+    fn has(&self, item: usize) -> bool {
+        self.items[item] > 0
+    }
+
+    /// Energy for each of shield, gun, radar and engine.
+    pub fn energy(&self) -> [i32; 4] {
+        let whole = if self.has(POWER_GENERATOR) { 40 } else { 20 };
+        let parts: i32 = self.shares.0.iter().map(|&share| i32::from(share)).sum();
+        self.shares.0.map(|share| whole / parts.max(1) * i32::from(share))
+    }
+
+    pub fn most_shield(&self) -> i32 {
+        self.energy()[0]
+    }
+
+    fn pace(&self, whole: f64) -> i32 {
+        let energy = f64::from(self.energy()[3]);
+        let part = (energy / 40.0).midpoint(1.0);
+        let failing = self.systems[system::ENGINE] <= FAILING;
+        whole_number(whole * part * if failing { 0.5 } else { 1.0 })
+    }
+
+    pub fn cruise(&self) -> i32 {
+        self.pace(15.0)
+    }
+
+    pub fn fastest(&self) -> i32 {
+        self.pace(30.0)
+    }
+
+    /// How far ships are seen and heard.
+    pub fn radar(&self) -> f64 {
+        f64::from(self.energy()[2]) * 600.0 + 8000.0
+    }
+
+    pub fn gun(&self) -> usize {
+        [(LASER_GUN, LASER), (PROTON_GUN, 2), (NUCLEAR_GUN, 1)]
+            .into_iter()
+            .find_map(|(item, gun)| self.has(item).then_some(gun))
+            .unwrap_or(0)
+    }
+
+    pub fn drones(&self) -> u32 {
+        self.items[FIRST_DRONE..FIRST_DRONE + DRONES].iter().sum()
+    }
+
+    /// Takes the simplest drone out of the hold.
+    pub(crate) fn take_drone(&mut self) -> Option<usize> {
+        let kind = (0..DRONES).find(|kind| self.has(FIRST_DRONE + kind))?;
+        self.items[FIRST_DRONE + kind] -= 1;
+        Some(kind)
+    }
+
+    /// Puts things into the hold; returns how many there was room for.
+    pub fn stow(&mut self, item: usize, count: u32) -> u32 {
+        let count = if (FIRST_DRONE..FIRST_DRONE + DRONES).contains(&item) {
+            count.min(MAX_DRONES.saturating_sub(self.drones()))
+        } else {
+            count
+        };
+        self.items[item] += count;
+        count
+    }
+
+    pub(crate) fn destroy(&mut self) {
+        self.systems[system::HULL] = 0;
+    }
+
+    /// The shield takes what it can, then one system after another.
+    pub(crate) fn hurt(&mut self, power: i32, random: &mut Random) {
+        self.shield -= power;
+        let mut left = -self.shield.min(0);
+        self.shield = self.shield.max(0);
+        let mut index = random.below(SYSTEMS);
+        for _ in 0..SYSTEMS {
+            let taken = left.min(self.systems[index]);
+            self.systems[index] -= taken;
+            left -= taken;
+            index = (index + 1) % SYSTEMS;
+        }
+    }
+
+    fn recharge(&mut self, tick: u64) {
+        let [shield, gun, ..] = self.energy();
+        let pause = |energy: i32, work: u64, most: u64| {
+            u64::try_from(energy).ok().and_then(|e| work.checked_div(e)).unwrap_or(most).min(most)
+        };
+        self.charge = self.charge.min(gun);
+        self.shield = self.shield.min(shield);
+        if self.next_charge <= tick {
+            self.charge = (self.charge + 1).min(gun);
+            self.next_charge = tick + pause(gun, 160, 15);
+        }
+        if self.next_shield <= tick {
+            if self.systems[system::SHIELD] > FAILING {
+                self.shield = (self.shield + 1).min(shield);
+            }
+            self.next_shield = tick + pause(shield, 800, 100);
+        }
+    }
+
+    /// The recovery unit works most on what is worn most.
+    fn repair(&mut self, tick: u64) {
+        let worn: i32 = self.systems.iter().map(|value| WHOLE - value).sum();
+        if !self.has(RECOVERY_UNIT) || worn == 0 {
+            return;
+        }
+        for (value, next) in self.systems.iter_mut().zip(&mut self.next_repair) {
+            let share = u64::try_from((WHOLE - *value) * 48 / worn.max(48)).unwrap_or(0);
+            let Some(pause) = 200_u64.checked_div(share) else {
+                continue;
+            };
+            if *next <= tick {
+                if *value > WORN {
+                    *value += 1;
+                }
+                *next = tick + pause + 100;
+            }
+        }
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, reason = "speeds are small")]
+fn whole_number(value: f64) -> i32 {
+    value as i32
+}
+
+impl Flight {
+    pub(crate) fn steer_player(&mut self, controls: &Controls) {
+        let tick = self.tick;
+        self.player.recharge(tick);
+        self.player.repair(tick);
+        if self.player.is_dead() {
+            return;
+        }
+        if self.player.autopilot {
+            self.follow_autopilot();
+            return;
+        }
+        let player = &mut self.player;
+        for (spin, turn) in player.spin.iter_mut().zip(controls.turn) {
+            // It takes half a second to turn as fast as possible.
+            let goal = turn.clamp(-1.0, 1.0) * FASTEST_TURN;
+            *spin += (goal - *spin).clamp(-1.0, 1.0);
+        }
+        player.frame = player.frame.turned(scale(player.spin, TURN_STEP));
+        let (cruise, fastest) = (player.cruise(), player.fastest());
+        player.throttle = (player.throttle + controls.faster).clamp(-cruise, cruise);
+        let goal = if controls.boost { fastest } else { player.throttle };
+        player.speed += (goal - player.speed).clamp(-1, 1);
+        player.position = add(player.position, scale(player.frame.ahead, player.speed.into()));
+        if controls.fire {
+            self.fire_gun();
+        }
+        if controls.missile {
+            self.launch_missile();
+        }
+        if controls.mine && self.player.next_mine <= tick {
+            self.player.next_mine = tick + MINE_PAUSE;
+            let behind = scale(self.player.frame.ahead, -40.0);
+            self.mines.push(add(self.player.position, behind));
+            self.events.push(Event::MineLaid);
+        }
+    }
+
+    fn follow_autopilot(&mut self) {
+        let goal = self.player.target.and_then(|target| {
+            let radius = match target {
+                Target::Body(body) => self.bodies.get(body)?.radius * STOP,
+                _ => 3000.0,
+            };
+            Some((self.place(target)?, radius))
+        });
+        let Some((place, radius)) = goal else {
+            self.player.autopilot = false;
+            return;
+        };
+        let player = &mut self.player;
+        let way = subtract(place, player.position);
+        let left = dot(way, way).sqrt() - radius;
+        let goal = unit(way);
+        let ahead = crate::vector::turn(player.frame.ahead, goal, AUTOPILOT_TURN);
+        player.frame = player.frame.facing(ahead);
+        if left <= 0.0 {
+            player.autopilot = false;
+            player.throttle = player.cruise();
+            player.speed = player.throttle;
+        } else if dot(ahead, goal) > 0.999 {
+            let step = left.min(AUTOPILOT_SPEED.into());
+            player.position = add(player.position, scale(goal, step.max(1.0)));
+            // As long as it would take at full speed.
+            let seconds = step / f64::from(player.fastest().max(1)) / 25.0;
+            self.time += u64::from(whole_number(seconds.max(0.0)).unsigned_abs()) + 1;
+        }
+    }
+
+    fn fire_gun(&mut self) {
+        let player = &mut self.player;
+        if player.next_shot > self.tick
+            || player.systems[system::GUN] <= FAILING
+            || player.charge < SHOT_ENERGY
+        {
+            return;
+        }
+        player.charge -= SHOT_ENERGY;
+        let missing = 1.0 - f64::from(player.charge) / 40.0;
+        player.next_shot = self.tick + 2 + u64::from(whole_number(missing * 13.0).unsigned_abs());
+        let gun = player.gun().min(GUN_POWER.len() - 1);
+        let (frame, position, speed) = (player.frame, player.position, player.speed);
+        let (rows, aside) = if gun == LASER { (5, 35.0) } else { (1, 14.0) };
+        for row in 0..rows {
+            let start = add(position, scale(frame.ahead, f64::from(row) * 25.0));
+            for side in [aside, -aside] {
+                let from = add(start, scale(frame.right, side));
+                // Both meet far ahead.
+                let goal = add(position, scale(frame.ahead, 3000.0));
+                let speed = if gun == LASER { 100 } else { speed.max(0) };
+                self.shoot(Owner::Player, gun, from, unit(subtract(goal, from)), speed);
+            }
+        }
+        self.events.push(Event::Gun(position));
+    }
+
+    fn launch_missile(&mut self) {
+        let player = &mut self.player;
+        let item = MISSILE_ITEMS[player.missile];
+        if player.next_missile > self.tick || !player.has(item) || player.target.is_none() {
+            return;
+        }
+        player.items[item] -= 1;
+        player.next_missile = self.tick + MISSILE_PAUSE;
+        let from = add(player.position, scale(player.frame.down, 20.0));
+        let start = (from, player.frame.ahead, player.speed);
+        let (kind, target) = (player.missile, player.target);
+        self.fire_missile(Owner::Player, kind, target, start);
+    }
+
+    /// The ship nearest to the middle of the view, or the next one farther
+    /// away than the current one.
+    pub fn choose_target(&mut self, next: bool) {
+        let (player, radar) = (&self.player, self.player.radar());
+        let mut seen: Vec<_> = self
+            .ships
+            .iter()
+            .map(|(&id, ship)| (id, player.frame.see(subtract(ship.position, player.position))))
+            .map(|(id, place)| (id, place, dot(place, place).sqrt()))
+            .filter(|&(_, _, away)| away < radar)
+            .collect();
+        let chosen = if next {
+            seen.sort_by(|a, b| a.2.total_cmp(&b.2));
+            let current = seen.iter().position(|&(id, ..)| player.target == Some(Target::Ship(id)));
+            seen.get(current.map_or(0, |i| (i + 1) % seen.len()))
+        } else {
+            let aside = |&(_, place, away): &(u32, Vector, f64)| place[2] / away.max(1.0);
+            seen.iter().max_by(|a, b| aside(a).total_cmp(&aside(b)))
+        };
+        self.player.target = chosen.map(|&(id, ..)| Target::Ship(id));
+    }
+}
