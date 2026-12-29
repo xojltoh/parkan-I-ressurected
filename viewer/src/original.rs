@@ -361,6 +361,8 @@ fn the_space_game_can_be_played() -> Result<()> {
                 }
             }
             ensure!(!voyage.is_in_space(), "no landing on body {body} of system {system}");
+            ensure!(voyage.films.is_showing(), "no film for body {body} of system {system}");
+            voyage.films.stop();
             landings += 1;
             let stay = voyage.state.stay.clone().context("nowhere")?;
             worlds.insert(stay.world.clone());
@@ -392,6 +394,7 @@ fn the_space_game_can_be_played() -> Result<()> {
                 voyage.press(&mut session, KeyCode::ArrowUp)?;
                 voyage.press(&mut session, KeyCode::Enter)?;
                 ensure!(voyage.is_in_space(), "no way back from {}", stay.world);
+                voyage.films.stop();
             }
         }
         for _ in 0..20 {
@@ -437,6 +440,7 @@ fn every_place_of_the_space_game_exists() -> Result<()> {
         let mut stay = stay.clone();
         (stay.world, stay.robots, stay.finds) = (world.clone(), 9, vec![(13, 1)]);
         voyage.go_aboard(&mut session, stay).with_context(|| world.clone())?;
+        voyage.films.stop();
         play(&mut session, 0.5).with_context(|| world.clone())?;
         voyage.state.stay = None;
     }
@@ -477,6 +481,7 @@ fn keys_are_enough_to_land_and_fly_on() -> Result<()> {
             ensure!(ticks < 25 * 180, "landing {landing} takes more than three minutes");
         }
         println!("landed after {} seconds", ticks / 25);
+        voyage.films.stop();
         session.game.remove_robots();
         session.draw(&mut frame, 0.0);
         picture(&format!("keys-{landing}-aboard"), &frame)?;
@@ -485,6 +490,7 @@ fn keys_are_enough_to_land_and_fly_on() -> Result<()> {
         voyage.press(&mut session, KeyCode::ArrowUp)?;
         voyage.press(&mut session, KeyCode::Enter)?;
         ensure!(voyage.is_in_space(), "no way back from landing {landing}");
+        voyage.films.stop();
         voyage.draw_space(&mut frame);
         picture(&format!("keys-{landing}-off"), &frame)?;
     }
@@ -493,5 +499,60 @@ fn keys_are_enough_to_land_and_fly_on() -> Result<()> {
         voyage.draw_space(&mut frame);
     }
     println!("space: {:?} a picture", start.elapsed() / 100);
+    Ok(())
+}
+
+/// Films come with landings, docking and death, and a key leaves them out.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn films_are_shown_on_the_way() -> Result<()> {
+    use crate::voyage::Voyage;
+    use winit::keyboard::KeyCode;
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let mut frame = Frame::new(640, 480);
+    let none = HashSet::new();
+    let mut watch = |voyage: &mut Voyage, session: &mut Session, name: &str| -> Result<u32> {
+        let mut tenths = 0;
+        while voyage.films.is_showing() {
+            voyage.advance(session, &none, 0.1)?;
+            tenths += 1;
+            if tenths % 50 == 0 {
+                voyage.draw_film(&mut frame);
+                picture(&format!("film-{name}-{tenths:03}"), &frame)?;
+            }
+            ensure!(tenths < 3000, "{name} has no end");
+        }
+        Ok(tenths)
+    };
+    let stay = voyage.state.campaign.land(1).context("no body 1")?;
+    voyage.go_aboard(&mut session, stay)?;
+    let sound = voyage.films.take_sound().context("no sound")?;
+    ensure!(sound.samples.len() > 22050 && voyage.films.is_in_cockpit());
+    // The landing itself and the way through the hatch.
+    ensure!(watch(&mut voyage, &mut session, "landing")? > 100);
+    session.game.remove_robots();
+    for key in [KeyCode::KeyE, KeyCode::ArrowUp, KeyCode::Enter] {
+        voyage.press(&mut session, key)?;
+    }
+    ensure!(voyage.is_in_space() && voyage.films.is_showing());
+    ensure!(watch(&mut voyage, &mut session, "start")? > 70);
+
+    let ship = *voyage.state.campaign.flight.ships.keys().next().context("no ships")?;
+    let stay = voyage.state.campaign.board(ship).context("no ship")?;
+    voyage.go_aboard(&mut session, stay)?;
+    ensure!(voyage.films.is_in_cockpit(), "no film of docking");
+    voyage.press(&mut session, KeyCode::Space)?;
+    ensure!(!voyage.films.is_showing(), "a key does not end films");
+    voyage.state.stay = None;
+
+    voyage.state.campaign.flight.player.systems = [0; 8];
+    voyage.advance(&mut session, &none, 0.04)?;
+    ensure!(voyage.films.is_showing() && !voyage.films.is_in_cockpit(), "no film of death");
+    watch(&mut voyage, &mut session, "death")?;
+    voyage.advance(&mut session, &none, 0.04)?;
+    ensure!(!voyage.films.is_showing(), "death is shown twice");
     Ok(())
 }

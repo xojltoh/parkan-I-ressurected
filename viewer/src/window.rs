@@ -1,6 +1,6 @@
 //! The interactive window.
 
-use crate::game::{Noise, WEAPONS};
+use crate::game::{Noise, Tone, WEAPONS};
 use crate::hud::Hud;
 use crate::render::Frame;
 use crate::save::{self, SLOTS, Save};
@@ -74,7 +74,11 @@ pub fn run(folder: &Path, level: Option<&str>) -> Result<()> {
     // Any station will do until the ship lands on another one.
     let session = Session::open(folder, level.unwrap_or("LAB1"))?;
     let voyage = match level {
-        None => Some(Voyage::open(folder, &session)?),
+        None => {
+            let mut voyage = Voyage::open(folder, &session)?;
+            voyage.films.show(voyage::INTRODUCTION.map(str::to_owned));
+            Some(voyage)
+        }
         Some(_) => None,
     };
     let speaker = Speaker::open(folder, &session.assets.script)
@@ -229,6 +233,19 @@ impl App {
         if !self.paused {
             self.advance_games(seconds)?;
         }
+        if let Some(voyage) = &mut self.voyage
+            && let Some(speaker) = &mut self.speaker
+        {
+            if voyage.films.is_showing() {
+                if let Some(sound) = voyage.films.take_sound() {
+                    speaker.start_film(sound);
+                }
+                speaker.pause_film(self.paused);
+                speaker.leave();
+                return speaker.play_music(Tone::Film, seconds);
+            }
+            speaker.stop_film();
+        }
         let arrived = self.session.take_arrival();
         if self.is_in_space() {
             return self.sound_in_space(seconds);
@@ -254,7 +271,7 @@ impl App {
     fn advance_games(&mut self, seconds: f32) -> Result<()> {
         if let Some(voyage) = &mut self.voyage {
             voyage.advance(&mut self.session, &self.keys, seconds)?;
-            if voyage.has_page() || voyage.is_in_space() {
+            if voyage.has_page() || voyage.is_in_space() || voyage.films.is_showing() {
                 return Ok(());
             }
         }
@@ -301,13 +318,16 @@ impl App {
         }
         let light = f32::from(u8::from(self.options.bright));
         let voyage = self.voyage.as_ref();
-        if let Some(voyage) = voyage.filter(|voyage| voyage.is_in_space()) {
+        let has_film = voyage.is_some_and(|voyage| voyage.films.is_showing());
+        if let Some(voyage) = voyage.filter(|_| has_film) {
+            voyage.draw_film(&mut self.frame);
+        } else if let Some(voyage) = voyage.filter(|voyage| voyage.is_in_space()) {
             voyage.draw_space(&mut self.frame);
         } else {
             self.session.draw(&mut self.frame, light);
             self.hud.draw(&mut self.frame, &self.session.game, self.options.helmet);
         }
-        if let Some(voyage) = voyage {
+        if let Some(voyage) = voyage.filter(|_| !has_film) {
             voyage.draw_page(&mut self.frame, &self.session);
         }
         if self.paused {

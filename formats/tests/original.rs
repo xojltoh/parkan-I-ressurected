@@ -4,8 +4,10 @@
 use anyhow::{Context, Result, bail, ensure};
 use parkan_formats::archive::Archive;
 use parkan_formats::dialogue::Dialogue;
+use parkan_formats::film::Film;
 use parkan_formats::font::Font;
 use parkan_formats::image::{is_texture, parse_texture};
+use parkan_formats::indeo3;
 use parkan_formats::level::Level;
 use parkan_formats::lighting::Lighting;
 use parkan_formats::model::Model;
@@ -14,6 +16,8 @@ use parkan_formats::script::Script;
 use parkan_formats::sprite::{Sprite, is_sprite};
 use parkan_formats::starmap::StarMap;
 use parkan_formats::world::World;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::PathBuf;
 use std::{env, fs};
 
@@ -129,5 +133,37 @@ fn data_of_the_space_game() -> Result<()> {
             assert!(planet.satellites.clone().all(|moon| map.satellites[moon].planet == i));
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs an original installation"]
+fn films() -> Result<()> {
+    let folder = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?).join("MUSIC");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("nav")) {
+            continue;
+        }
+        let name = || path.display().to_string();
+        let mut film = Film::open(BufReader::new(File::open(&path)?)).with_context(name)?;
+        assert_eq!(film.width, 640);
+        // The sound of some films ends a second before the pictures.
+        let sound = film.sound().with_context(name)?.len() * 500 / usize::try_from(film.rate)?;
+        let pictures = film.len() * usize::try_from(film.pause)?;
+        assert!(
+            sound < pictures + 300 && pictures < sound + 1300,
+            "{path:?}: {sound} and {pictures} ms"
+        );
+        if &film.codec == b"iv32" {
+            let mut decoder = indeo3::Decoder::new(film.width, film.height)?;
+            for i in 0..film.len() {
+                decoder.decode(&film.picture(i)?).with_context(name)?;
+            }
+            names.push(path);
+        }
+    }
+    assert_eq!(names.len(), 50);
     Ok(())
 }

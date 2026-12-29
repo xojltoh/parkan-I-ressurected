@@ -66,5 +66,12 @@ The level is `LAB` with the picture of the planet modulo 23 plus 1, or
 `SAT` for moons and `SATP` for the base of pirates; `SHIP` with the class. Two
 guards protect every robot of a colony.
 
+## Films (`415870`, `415ea0`, `425cc0`)
+
+`LAND` with a number for the picture of the planet or moon, or one for the class
+of the other ship, then `OUTDOOR`. On the way back `INDOOR`, then `TOFF` with the
+number if it is below 18. `DEATH` in space, `DEATHW` on foot, `FINAL` in Argus.
+A key ends all that follow each other.
+
 How robots and things are spread over the levels of a station is made up, and
 that the computer is reached with a key once a level is safe.

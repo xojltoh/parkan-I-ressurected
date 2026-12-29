@@ -2,6 +2,7 @@
 //! Knows nothing of windows, like the indoor game.
 
 use crate::cockpit::{Cockpit, Displays, clock};
+use crate::film::Projector;
 use crate::game::Tone;
 use crate::hud::{GREEN, WHITE, centered, font, text};
 use crate::library::{find_file, open_archive};
@@ -38,6 +39,19 @@ const NOTES: usize = 6;
 const HALF_DISTANCE: f64 = 4000.0;
 /// Turns for each unit of mouse movement.
 const MOUSE: f64 = 0.02;
+
+/// The numbers of the films for each picture of a planet or moon.
+const SCENERY: [usize; 54] = [
+    6, 5, 5, 6, 8, 8, 7, 7, 4, 4, 1, 1, 13, 1, 2, 4, 14, 16, 14, 14, 17, 16, 15, 9, 15, 12, 13, 2,
+    2, 11, 11, 12, 10, 16, 10, 9, 17, 16, 2, 2, 1, 2, 2, 2, 13, 11, 4, 17, 13, 12, 2, 13, 18, 19,
+];
+/// By the class of the other ship.
+const DOCKING: [&str; 11] = [
+    "OFDOCK", "DFDOCK", "AFDOCK", "HFDOCK", "MFDOCK", "XFDOCK", "XFDOCK", "CRUISER", "CARGO",
+    "RSTATION", "WANDERER",
+];
+pub const INTRODUCTION: [&str; 5] =
+    ["INTRO0.NAV", "TEXT_1.NAV", "INTRO1.NAV", "TEXT_2.NAV", "INTRO2.NAV"];
 
 const THE_END: &str = "THE SHIELD OF ARGUS IS DOWN. THE FLEET OF THE EMPIRE ENTERS THE LENTIS SYSTEM, \
     AND COLONEL HIDER IS ARRESTED. THE ROBOTS ARE FREE OF HEGEMOUNT. WELL DONE, PILOT OF PARKAN!";
@@ -135,6 +149,9 @@ pub struct Voyage {
     mouse: [f64; 2],
     clock: f32,
     pub sounds: Vec<Sound>,
+    pub films: Projector,
+    /// Whether the film of the player's death was shown.
+    is_mourned: bool,
 }
 
 fn read_scenes(game: &Path) -> Result<Vec<Vec<scenario::Event>>> {
@@ -167,6 +184,8 @@ impl Voyage {
             mouse: [0.0; 2],
             clock: 0.0,
             sounds: Vec::new(),
+            films: Projector::new(folder),
+            is_mourned: false,
         };
         voyage.enter_system()?;
         Ok(voyage)
@@ -184,6 +203,8 @@ impl Voyage {
         self.state = state;
         (self.page, self.displays) = (None, Displays::default());
         self.messages.clear();
+        self.films.stop();
+        self.is_mourned = false;
         self.enter_system()
     }
 
@@ -262,6 +283,16 @@ impl Voyage {
         held: &HashSet<KeyCode>,
         seconds: f32,
     ) -> Result<()> {
+        if self.films.is_showing() {
+            self.films.advance(seconds);
+            return Ok(());
+        }
+        let is_dead = if self.is_in_space() { self.is_over() } else { session.game.is_over() };
+        if is_dead && !self.is_mourned {
+            self.is_mourned = true;
+            let name = if self.is_in_space() { "DEATH.NAV" } else { "DEATHW.NAV" };
+            self.films.show([name.to_owned()]);
+        }
         for (_, left) in &mut self.messages {
             *left -= seconds;
         }
@@ -319,8 +350,29 @@ impl Voyage {
         session.visit(&stay, relation)?;
         let name = self.name(&stay);
         session.game.say(format!("{name}. E: COMPUTER"));
+        let film = self.arrival_film(&stay);
+        self.films.show(film.into_iter().chain(["OUTDOOR.NAV".to_owned()]));
         self.state.stay = Some(stay);
         Ok(())
+    }
+
+    fn arrival_film(&self, stay: &Stay) -> Option<String> {
+        match stay.place {
+            Place::Planet(body, _) | Place::Moon(body, _) => {
+                Some(format!("LAND{:02}.NAV", self.scenery(body)?))
+            }
+            // Its class is part of the name of the level.
+            Place::Ship(_) => {
+                let class: usize = stay.world.strip_prefix("SHIP")?.parse().ok()?;
+                DOCKING.get(class).map(|name| format!("{name}.NAV"))
+            }
+        }
+    }
+
+    /// The films of landing on a planet or moon and of leaving it.
+    fn scenery(&self, body: usize) -> Option<usize> {
+        let picture = self.state.campaign.flight.bodies.get(body)?.picture;
+        SCENERY.get(usize::from(picture)).copied()
     }
 
     fn name(&self, stay: &Stay) -> String {
@@ -340,6 +392,14 @@ impl Voyage {
     fn leave(&mut self, session: &Session) -> Result<()> {
         let Some(stay) = self.state.stay.take() else { return Ok(()) };
         self.page = None;
+        let scenery = match stay.place {
+            Place::Planet(body, _) | Place::Moon(body, _) => self.scenery(body),
+            Place::Ship(_) => None,
+        };
+        // The last two places have no film of a take-off.
+        let film = scenery.filter(|&number| number < 18);
+        let film = film.map(|number| format!("TOFF{number:02}.NAV"));
+        self.films.show(["INDOOR.NAV".to_owned()].into_iter().chain(film));
         self.state.campaign.leave(&stay, &session.game.deeds());
         self.sounds.push(("FLYGHT.WAV", 0.7));
         for message in std::mem::take(&mut self.state.campaign.messages) {
@@ -350,6 +410,10 @@ impl Voyage {
 
     /// Returns whether the key had a meaning here.
     pub fn press(&mut self, session: &mut Session, key: KeyCode) -> Result<bool> {
+        if self.films.is_showing() {
+            self.films.stop();
+            return Ok(true);
+        }
         if self.has_page() {
             self.press_in_page(session, key)?;
             return Ok(true);
@@ -519,6 +583,7 @@ impl Voyage {
                 campaign.story.finished = true;
                 stay.secret = None;
                 self.page = Some(Page::Text(THE_END.to_owned()));
+                self.films.show(["FINAL.NAV".to_owned()]);
             }
             Choice::Leave | Choice::Teleport => {
                 self.state.stay = Some(stay);
@@ -604,6 +669,15 @@ impl Voyage {
                 choices
             }
             _ => Vec::new(),
+        }
+    }
+
+    pub fn draw_film(&self, frame: &mut Frame) {
+        self.films.draw(frame);
+        if self.films.is_in_cockpit() {
+            let campaign = &self.state.campaign;
+            let displays = Displays { back: true, ..self.displays };
+            self.cockpit.draw(frame, &campaign.map, &campaign.flight, displays);
         }
     }
 

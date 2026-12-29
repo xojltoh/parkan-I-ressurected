@@ -5,6 +5,7 @@
 
 mod assets;
 mod cockpit;
+mod film;
 mod game;
 mod hud;
 mod library;

@@ -2,8 +2,11 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use parkan_formats::archive::Archive;
+use parkan_formats::film::Film;
 use parkan_formats::image::{self, Palette};
+use parkan_formats::indeo3;
 use parkan_formats::sprite::{self, Sprite};
+use std::io::BufReader;
 use std::path::Path;
 use std::{env, fs};
 
@@ -13,7 +16,8 @@ Usage:
   parkan-data test ARCHIVE...           unpack every entry without saving it
   parkan-data extract ARCHIVE DIR       unpack every entry into DIR
   parkan-data png ARCHIVE PALETTE DIR   save images and sprites as PNG;
-                                        PALETTE is an extracted .PAL or .COL";
+                                        PALETTE is an extracted .PAL or .COL
+  parkan-data film FILE DIR             save one picture of each second as PNG";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -23,6 +27,7 @@ fn main() -> Result<()> {
         ["test", ref files @ ..] if !files.is_empty() => files.iter().try_for_each(|f| test(f)),
         ["extract", file, dir] => extract(file, Path::new(dir)),
         ["png", file, palette, dir] => export(file, palette, Path::new(dir)),
+        ["film", file, dir] => film(file, Path::new(dir)),
         _ => bail!("{USAGE}"),
     }
 }
@@ -93,5 +98,28 @@ fn export(file: &str, palette: &str, dir: &Path) -> Result<()> {
         count += 1;
     }
     println!("{count} images");
+    Ok(())
+}
+
+fn film(file: &str, dir: &Path) -> Result<()> {
+    let input = fs::File::open(file).with_context(|| format!("open {file}"))?;
+    let mut reel = Film::open(BufReader::new(input)).with_context(|| format!("open {file}"))?;
+    let codec = String::from_utf8_lossy(&reel.codec).into_owned();
+    println!("{codec}, {} by {}, {} pictures", reel.width, reel.height, reel.len());
+    ensure!(codec == "iv32", "pictures of {codec} cannot be read yet");
+    let mut decoder = indeo3::Decoder::new(reel.width, reel.height)?;
+    fs::create_dir_all(dir)?;
+    for i in 0..reel.len() {
+        decoder.decode(&reel.picture(i)?).with_context(|| format!("picture {i}"))?;
+        if i.is_multiple_of(1000_usize.div_ceil(reel.pause as usize)) {
+            let path = dir.join(format!("{i:04}.png"));
+            let out = fs::File::create_new(&path)
+                .with_context(|| format!("create {}", path.display()))?;
+            let size = [reel.width, reel.height].map(u32::try_from);
+            let mut png = png::Encoder::new(out, size[0]?, size[1]?);
+            png.set_color(png::ColorType::Rgb);
+            png.write_header()?.write_image_data(decoder.colors().as_flattened())?;
+        }
+    }
     Ok(())
 }

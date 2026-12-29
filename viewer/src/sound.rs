@@ -1,5 +1,6 @@
 //! Sound effects, noises of the level and music.
 
+use crate::film;
 use crate::game::Tone;
 use crate::library::{find_file, open_archive};
 use crate::render::{Camera, Point, dot, subtract};
@@ -7,6 +8,7 @@ use crate::scene::Places;
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
 use parkan_formats::script::Script;
+use rodio::buffer::SamplesBuffer;
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 use std::collections::HashMap;
 use std::fs::File;
@@ -27,14 +29,15 @@ const SPACE: [&str; 6] =
     ["Track05.ogg", "Track03.ogg", "Track02.ogg", "Track07.ogg", "Track06.ogg", "Track04.ogg"];
 
 /// The file of a track; `docs/music.md` says why these.
-fn track(tone: Tone) -> &'static str {
-    match tone {
+fn track(tone: Tone) -> Option<&'static str> {
+    Some(match tone {
+        Tone::Film => return None,
         Tone::Calm => "Track05.ogg",
         Tone::Fight => "Track06.ogg",
         Tone::Cleared => "Track03.ogg",
         Tone::Dead => "Track07.ogg",
         Tone::Space(sector) => SPACE[usize::from(sector) % SPACE.len()],
-    }
+    })
 }
 
 pub struct Speaker {
@@ -43,6 +46,8 @@ pub struct Speaker {
     /// By their numbers in the script.
     effects: Vec<Option<Arc<[u8]>>>,
     noises: Vec<(Sink, Point)>,
+    /// The sound of a film.
+    film: Option<Sink>,
     space: Archive,
     /// Sounds of the space game that were played so far.
     known: HashMap<&'static str, Arc<[u8]>>,
@@ -60,8 +65,10 @@ struct Music {
 impl Music {
     /// Fades towards the track for a tone. The others keep their place.
     fn follow(&mut self, stream: &OutputStream, tone: Tone, seconds: f32) -> Result<()> {
-        let wanted = track(tone);
-        if !self.muted && self.tracks.iter().all(|(name, ..)| *name != wanted) {
+        let wanted = track(tone).filter(|_| !self.muted);
+        if let Some(wanted) = wanted
+            && self.tracks.iter().all(|(name, ..)| *name != wanted)
+        {
             let sink = Sink::connect_new(stream.mixer());
             sink.set_volume(0.0);
             // Without the file there is silence, and no second try.
@@ -73,7 +80,7 @@ impl Music {
             self.tracks.push((wanted, sink, 0.0));
         }
         for (name, sink, volume) in &mut self.tracks {
-            *volume = fade(*volume, !self.muted && *name == wanted, seconds);
+            *volume = fade(*volume, wanted == Some(*name), seconds);
             sink.set_volume(*volume * MUSIC_VOLUME);
             if *volume > 0.0 { sink.play() } else { sink.pause() }
         }
@@ -99,7 +106,7 @@ impl Speaker {
         let music = folder.map(|folder| Music { folder, tracks: Vec::new(), muted: false });
         let space = open_archive(game, "SPWAV.LIB")?;
         let (noises, known) = (Vec::new(), HashMap::new());
-        Ok(Self { stream, archive, effects, noises, space, known, music })
+        Ok(Self { stream, archive, effects, noises, film: None, space, known, music })
     }
 
     pub fn toggle_music(&mut self) {
@@ -132,6 +139,22 @@ impl Speaker {
         let sound = Decoder::new(Cursor::new(data)).with_context(|| name)?;
         self.stream.mixer().add(sound.amplify(volume));
         Ok(())
+    }
+
+    pub fn start_film(&mut self, sound: film::Sound) {
+        let sink = Sink::connect_new(self.stream.mixer());
+        sink.append(SamplesBuffer::new(sound.channels, sound.rate, sound.samples));
+        self.film = Some(sink);
+    }
+
+    pub fn pause_film(&self, paused: bool) {
+        if let Some(sink) = &self.film {
+            if paused { sink.pause() } else { sink.play() }
+        }
+    }
+
+    pub fn stop_film(&mut self) {
+        self.film = None;
     }
 
     /// Stops the noises of a level.

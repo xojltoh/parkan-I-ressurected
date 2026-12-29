@@ -152,7 +152,7 @@ fn step(value: i32, full: i32) -> usize {
 }
 
 /// The pixels of a frame that show one of the original screen.
-fn scaled(at: usize, full: usize, axis: usize) -> std::ops::Range<usize> {
+pub fn scaled(at: usize, full: usize, axis: usize) -> std::ops::Range<usize> {
     let edge = |at: usize| (at * full).div_ceil(SCREEN[axis]).min(full);
     edge(at)..edge(at + 1)
 }

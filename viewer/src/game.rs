@@ -128,6 +128,8 @@ pub enum Tone {
     /// No robots are left in the level.
     Cleared,
     Dead,
+    /// A film has its own music.
+    Film,
     /// Flying through a system of a sector.
     Space(u8),
 }

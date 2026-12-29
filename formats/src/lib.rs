@@ -4,8 +4,10 @@
 
 pub mod archive;
 pub mod dialogue;
+pub mod film;
 pub mod font;
 pub mod image;
+pub mod indeo3;
 pub mod level;
 pub mod lighting;
 mod lzhuf;

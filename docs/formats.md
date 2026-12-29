@@ -96,6 +96,30 @@ records. Those whose place matters (`formats/src/starmap.rs` has the fields):
 Ships, their places and the player's items follow; the game replaces most of
 them when a system is entered.
 
+## Films: `MUSIC/*.NAV`
+
+Header of 100 bytes, integers little-endian:
+
+| Offset | Type | |
+|---|---|---|
+| 0 | 4 bytes | `Navi` |
+| 4 | u32 | number of pictures, one less than in the table |
+| 20 | 4 bytes | codec: `iv32`, or `iv41` for `INTRO1`, `INTRO2`, `TEXT_1`, `TEXT_2` |
+| 28 | 40 bytes | `BITMAPINFOHEADER`; width at 32, height at 36 |
+| 68 | u32 | milliseconds for each picture |
+| 72 | u32 | entries of the table |
+| 80 | 16 bytes | `WAVEFORMAT`: 1 (PCM), channels, rate at 84, bits at 94 |
+
+Then 20 bytes for each picture: where its sound is, where the picture is, flags
+(4: needs no other), size of the picture, size of the sound. Four seconds of
+sound come first, then pictures and sound by turns. `INTRO*`, `INDOOR`,
+`OUTDOOR`, `DEATH*` and `FINAL` have 480 lines, the others 248, for the window
+of the cockpit.
+
+`formats/src/indeo3.rs` decodes `iv32`; all 50 films were compared with FFmpeg
+pixel by pixel and are the same. The code books were measured with made-up
+films in FFmpeg.
+
 ## Meetings: `*.EVE` in `SPSCENAR.LIB`
 
 Text, `SCENAE` in English and `SCENAR` in Russian. The number of events, then
@@ -198,5 +222,4 @@ Color 0 is the shadow.
 ## Not decoded yet
 
 - `EVE`, `ROB`: commented text, space events and dialogue.
-- `*.NAV`: video with Indeo 3 and 4 (`IV32`, `IV41`).
 - `*.DBN`: star map. `*.FAD`, `*.ALF`: probably shading and blending tables.

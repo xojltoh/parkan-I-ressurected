@@ -30,6 +30,7 @@ also run the tests that need an original installation:
   a window; `save.rs` the file
 - `voyage.rs` the space game: keys, computers, going aboard and back;
   `starchart.rs` the star map; `sky.rs`, `cockpit.rs` what is seen in space
+- `film.rs` films on the screen or in the window of the cockpit
 - `library.rs` archives and loading levels; `scene.rs` a level ready to draw;
   `light.rs` light on walls and floors; `render.rs` drawing
 - `passage.rs` the level behind an open gate, seen and shot into from here
