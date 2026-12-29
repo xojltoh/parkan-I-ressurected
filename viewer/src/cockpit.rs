@@ -164,11 +164,24 @@ impl Cockpit {
         }
         let Some(target) = player.target else { return };
         let Some(place) = flight.place(target) else { return };
-        let [right, down, ahead] = player.frame.see(subtract(place, player.position));
-        let color = if matches!(target, Target::Body(_)) { BLUE } else { RED };
         let limits = [300.0, 110.0];
-        let at = [right, down].map(|side| side / ahead.max(1.0) * FOCAL);
-        if ahead > 0.0 && at[0].abs() < limits[0] && at[1].abs() < limits[1] {
+        // In the window, from the middle, if it is there.
+        let find = |place: Vector| {
+            let [right, down, ahead] = player.frame.see(subtract(place, player.position));
+            let at = [right, down].map(|side| side / ahead.max(1.0) * FOCAL);
+            let inside = ahead > 0.0 && at[0].abs() < limits[0] && at[1].abs() < limits[1];
+            inside.then_some(at)
+        };
+        if let Some(at) = flight.aim().and_then(find) {
+            for i in -3_i32..=3 {
+                let (i, j) = (f64::from(i), f64::from(3 - i.abs()));
+                for y in [-j, j] {
+                    dot(frame, [MIDDLE[0] + at[0] + i, MIDDLE[1] + at[1] + y], AMBER);
+                }
+            }
+        }
+        let color = if matches!(target, Target::Body(_)) { BLUE } else { RED };
+        if let Some(at) = find(place) {
             for i in -10_i32..=10 {
                 // Only the corners.
                 if i.abs() > 5 {
@@ -181,6 +194,7 @@ impl Cockpit {
             return;
         }
         // At the edge, where to turn.
+        let [right, down, _] = player.frame.see(subtract(place, player.position));
         let size = right.hypot(down).max(1.0);
         let way = [right / size, down / size];
         let reach = (limits[0] / way[0].abs().max(1e-6)).min(limits[1] / way[1].abs().max(1e-6));

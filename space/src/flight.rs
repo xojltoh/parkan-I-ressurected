@@ -4,7 +4,7 @@
 use crate::class::{CLASSES, FIRST_DRONE, GUN_POWER, MISSILES, ORBITER};
 use crate::galaxy::{EMPTY, PARKAN};
 use crate::pilot;
-use crate::player::{Controls, Player};
+use crate::player::{Controls, FAILING, Player, system};
 use crate::random::Random;
 use crate::vector::{Frame, Vector, add, distance, length, passes, scale, subtract, turn, unit};
 use parkan_formats::starmap::StarMap;
@@ -27,6 +27,8 @@ pub const HATE: i32 = -5;
 const REACH: f64 = 34.0;
 const SHOT_LIFE: u64 = 50;
 const SHOT_SPEED: i32 = 100;
+/// The computer aims at ships that are nearer.
+const AIM_DISTANCE: f64 = 3000.0;
 const MISSILE_TURN: f64 = 0.0447;
 const MINE_POWER: i32 = 5;
 /// Planets send their guards when somebody comes so near.
@@ -747,6 +749,19 @@ impl Flight {
             step: scale(ahead, f64::from(speed + SHOT_SPEED)),
             end: self.tick + SHOT_LIFE,
         });
+    }
+
+    /// Where to shoot to hit the target of the player, which moves on
+    /// meanwhile. Needs a working gun and computer.
+    pub fn aim(&self) -> Option<Vector> {
+        let player = &self.player;
+        let Some(Target::Ship(id)) = player.target else { return None };
+        let ship = self.ships.get(&id)?;
+        let away = distance(ship.position, player.position);
+        let works = |system: usize| player.systems[system] > FAILING;
+        let can_aim = away <= AIM_DISTANCE && works(system::GUN) && works(system::COMPUTER);
+        let ticks = away / f64::from((player.speed + SHOT_SPEED).max(1));
+        can_aim.then(|| add(ship.position, scale(ship.frame.ahead, f64::from(ship.speed) * ticks)))
     }
 
     /// A fighting drone leaves the player's ship.

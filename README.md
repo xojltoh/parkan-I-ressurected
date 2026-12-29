@@ -28,7 +28,8 @@ for all commands.
 
 You begin near a planet. To land, choose it with V, let the autopilot (A)
 bring you near, and fly into it. Ships in orbit sell information (Tab, C),
-which leads to the jumper, and that to other stars (M). Fuel is money.
+which leads to the jumper, and that to other stars (M). Fuel is money. In a
+fight, shoot at the amber mark: that is where the target will be.
 
 | In space | | | |
 |---|---|---|---|

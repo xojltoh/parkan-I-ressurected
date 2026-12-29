@@ -89,6 +89,24 @@ fn guns_wear_ships_down_and_leave_cargo() {
 }
 
 #[test]
+fn the_computer_aims_ahead_of_a_ship() {
+    let (_, mut flight) = duel(3, Role::Guard, 2000.0);
+    let id = *flight.ships.keys().next().unwrap();
+    let ship = flight.ships.get_mut(&id).unwrap();
+    // Sideways, seen from the player.
+    ship.frame.ahead = flight.player.frame.down;
+    ship.speed = 10;
+    let place = ship.position;
+    assert_eq!(flight.aim(), None, "no target");
+    flight.player.target = Some(Target::Ship(id));
+    let aim = flight.aim().unwrap();
+    // Shots fly 100 a tick and need 20 ticks; the ship flies 200 meanwhile.
+    assert!((distance(aim, place) - 200.0).abs() < 1.0, "{}", distance(aim, place));
+    flight.player.systems[system::COMPUTER] = crate::player::FAILING;
+    assert_eq!(flight.aim(), None, "broken");
+}
+
+#[test]
 fn enemies_shoot_the_player_to_death() {
     let (mut map, mut flight) = duel(2, Role::Guard, 2000.0);
     let events = run(&mut map, &mut flight, Controls::default(), 25 * 300);
