@@ -798,7 +798,9 @@ fn films_are_shown_on_the_way() -> Result<()> {
         }
         Ok(tenths)
     };
-    let stay = voyage.state.campaign.land(1).context("no body 1")?;
+    // Some systems have two suns, which come first.
+    let mut bodies = 0..voyage.state.campaign.flight.bodies.len();
+    let stay = bodies.find_map(|body| voyage.state.campaign.land(body)).context("no planet")?;
     voyage.go_aboard(&mut session, stay)?;
     let sound = voyage.films.take_sound().context("no sound")?;
     ensure!(sound.samples.len() > 22050 && voyage.films.is_in_cockpit());
