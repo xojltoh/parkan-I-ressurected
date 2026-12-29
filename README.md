@@ -55,6 +55,9 @@ Page Up and Down lead to others. `parkan-data list WLD.LIB` shows the names.
 
 Building on Linux needs the headers of ALSA (`libasound2-dev` on Debian).
 
+Every push builds and tests all three systems (`.github/workflows/build.yml`);
+the programs can be downloaded from the run.
+
 ## Looking into the game files
 
     parkan-data list SYS.LIB
