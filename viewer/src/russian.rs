@@ -317,6 +317,33 @@ const TEXTS: &[(&str, &str)] = &[
     ("LOADED", "Игра загружена"),
     ("NO SAVED GAME", "Нет сохраненной игры"),
     ("THAT DID NOT WORK", "Не получилось"),
+    ("CARGO", "Груз"),
+    ("CANNOT BE READ", "Не читается"),
+    ("THE SAVED GAME IS OF ONE LEVEL ONLY", "Сохранен только один уровень"),
+    ("THE SAVED GAME IS OF THE WHOLE GAME", "Сохранена вся игра, а не уровень"),
+    ("MOUSE, LEFT BUTTON: LOOK, SHOOT", "Мышь, левая кнопка: смотреть, стрелять"),
+    ("W A S D: MOVE", "W A S D: идти"),
+    ("SPACE: JUMP", "Пробел: прыжок"),
+    ("SHIFT: RUN", "SHIFT: бег"),
+    ("1 2 3 4, WHEEL: WEAPONS", "1 2 3 4, колесо: оружие"),
+    ("F5, F9: SAVE, LOAD", "F5, F9: сохранить, загрузить"),
+    ("H: HELMET", "H: шлем"),
+    ("M: MUSIC", "M: музыка"),
+    ("L: FULL BRIGHTNESS", "L: полная яркость"),
+    ("ESC: MENU", "ESC: меню"),
+    ("ARROWS, MOUSE: TURN     PAGE UP, HOME: ROLL", "Стрелки, мышь: поворот     PAGE UP, HOME: крен"),
+    ("+ -: SPEED     X, *: BOOST     SPACE: FIRE", "+ -: скорость     X, *: ускорение     Пробел: огонь"),
+    ("ENTER: MISSILE     W: OTHER MISSILE     SHIFT: MINE", "ENTER: ракета     W: другая ракета     SHIFT: мина"),
+    ("I, O: DRONE OUT, BACK", "I, O: выпустить дрон, вернуть"),
+    ("TAB, Z: TARGET SHIP     V: PLANET     A: AUTOPILOT", "TAB, Z: цель - корабль     V: планета     A: автопилот"),
+    ("D, /: DOCK     TO LAND, FLY INTO A PLANET SLOWLY", "D, /: стыковка     Для посадки медленно летите на планету"),
+    ("C: PAY WHAT THE SHIP ASKS", "C: заплатить, сколько просит корабль"),
+    ("N: NOTES     M: STAR MAP     BACKSPACE: LOOK BACK", "N: сообщения     M: карта звезд     BACKSPACE: вид назад"),
+    ("F1: DISPLAY    F5, F9: SAVE, LOAD     K: MUSIC", "F1: дисплей     F5, F9: сохранить, загрузить     K: музыка"),
+    ("ENERGY: 0 ALL  S SHIELD  G GUN  B BOTH  E ENGINE", "Энергия: 0 всем  S защита  G пушка  B обе  E двигатель"),
+    ("F SHIELD+ENGINE  H GUN+RADAR  P RADAR+ENGINE  R RADAR", "F защита+двигатель  H пушка+радар  P радар+двигатель  R радар"),
+    ("ON FOOT: W A S D, MOUSE, SPACE, SHIFT, 1 2 3 4", "Пешком: W A S D, мышь, пробел, SHIFT, 1 2 3 4"),
+    ("E: COMPUTER, OR BACK TO THE SHIP WHERE YOU CAME IN", "E: компьютер, или на корабль там, где вы вошли"),
     // Lists, after everything else.
     ("REPAIR: {}; {}", "ремонт - {}; {}"),
     ("MISSILES: {}; {}", "ракеты - {}; {}"),
@@ -352,6 +379,14 @@ mod tests {
         assert_eq!(russian(fuel).as_deref(), Some(expected));
         assert_eq!(russian("Привет"), None);
         assert_eq!(russian("VELLES 5"), None);
+    }
+
+    #[test]
+    fn help_is_translated() {
+        let help = crate::window::HELP.iter().chain(&crate::voyage::HELP);
+        for line in help.filter(|line| !line.is_empty()) {
+            assert!(russian(line).is_some(), "{line}");
+        }
     }
 
     #[test]

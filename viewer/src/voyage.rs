@@ -24,7 +24,7 @@ use parkan_formats::starmap::StarMap;
 use parkan_space::campaign::{Campaign, NoJump};
 use parkan_space::flight::{Event, ITEMS};
 use parkan_space::names;
-use parkan_space::player::{Controls, Shares};
+use parkan_space::player::{Controls, Player, Shares};
 use parkan_space::vector::{Vector, distance};
 use parkan_space::visit::{Place, Stay};
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,9 @@ pub const INTRODUCTION: [&str; 5] =
 
 const THE_END: &str = "THE SHIELD OF ARGUS IS DOWN. THE FLEET OF THE EMPIRE ENTERS THE LENTIS SYSTEM, \
     AND COLONEL HIDER IS ARRESTED. THE ROBOTS ARE FREE OF HEGEMOUNT. WELL DONE, PILOT OF PARKAN!";
+
+/// The computer warns of systems in this state.
+const POOR: i32 = 4;
 
 pub const HELP: [&str; 16] = [
     "ARROWS, MOUSE: TURN     PAGE UP, HOME: ROLL",
@@ -139,15 +142,21 @@ const DIALOGS: [&str; 8] = [
 mod voice {
     use super::Sound;
 
+    pub const AUTOPILOT_ON: Sound = ("VOICE02.WAV", 0.8);
+    pub const AUTOPILOT_OFF: Sound = ("VOICE03.WAV", 0.8);
     pub const DRONE_BACK: Sound = ("VOICE04.WAV", 0.8);
+    pub const LOOKS_BACK: Sound = ("VOICE05.WAV", 0.8);
+    pub const LOOKS_AHEAD: Sound = ("VOICE06.WAV", 0.8);
     pub const DRONE_OUT: Sound = ("VOICE07.WAV", 0.8);
     pub const DRONES_CALLED: Sound = ("VOICE08.WAV", 0.8);
     pub const MISSION_DONE: Sound = ("VOICE09.WAV", 0.8);
     pub const MISSION_FAILED: Sound = ("VOICE10.WAV", 0.8);
+    pub const ARRIVED: Sound = ("VOICE11.WAV", 0.8);
     pub const CALLED: Sound = ("VOICE12.WAV", 0.8);
     pub const JUMP: Sound = ("VOICE14.WAV", 0.8);
     pub const TIME_MACHINE: Sound = ("VOICE15.WAV", 0.8);
     pub const WON: Sound = ("VOICE17.WAV", 0.8);
+    pub const DAMAGED: Sound = ("VOICE18.WAV", 0.8);
 }
 
 pub struct Voyage {
@@ -339,7 +348,10 @@ impl Voyage {
         while self.clock >= TICK && self.is_in_space() {
             self.clock -= TICK;
             let controls = self.controls(held);
+            let before = self.state.campaign.flight.player.clone();
             self.state.campaign.advance(&controls);
+            let said = remark(&before, &self.state.campaign.flight.player);
+            self.sounds.extend(said);
             self.sky.follow(&self.state.campaign.flight);
             self.follow_events(session)?;
         }
@@ -530,7 +542,11 @@ impl Voyage {
                 self.sounds.push(voice::DRONES_CALLED);
             }
             KeyCode::KeyA => self.toggle_autopilot(),
-            KeyCode::Backspace => self.displays.back = !self.displays.back,
+            KeyCode::Backspace => {
+                self.displays.back = !self.displays.back;
+                let is_back = self.displays.back;
+                self.sounds.push(if is_back { voice::LOOKS_BACK } else { voice::LOOKS_AHEAD });
+            }
             KeyCode::F1 => {
                 self.displays.page = self.displays.page.next(&campaign.flight.player);
             }
@@ -557,11 +573,13 @@ impl Voyage {
         let player = &mut campaign.flight.player;
         if player.autopilot {
             player.autopilot = false;
+            self.sounds.push(voice::AUTOPILOT_OFF);
             self.say("AUTOPILOT OFF");
         } else if player.target.is_none() {
             self.say("AUTOPILOT NEEDS A TARGET");
         } else {
             player.autopilot = true;
+            self.sounds.push(voice::AUTOPILOT_ON);
             self.say("AUTOPILOT ON");
         }
     }
@@ -692,6 +710,16 @@ impl Voyage {
     }
 }
 
+/// What the ship's computer has to say about its state.
+fn remark(before: &Player, now: &Player) -> Option<Sound> {
+    let poor = |player: &Player| player.systems.iter().filter(|&&value| value <= POOR).count();
+    if poor(now) > poor(before) {
+        Some(voice::DAMAGED)
+    } else {
+        (before.autopilot && !now.autopilot).then_some(voice::ARRIVED)
+    }
+}
+
 fn sound(event: &Event, ear: Vector) -> Option<Sound> {
     let volume = |place: Vector| {
         let away = distance(place, ear) / HALF_DISTANCE;
@@ -753,6 +781,20 @@ mod tests {
             lines.join(" "),
             shown(THE_END).split_whitespace().collect::<Vec<_>>().join(" ")
         );
+    }
+
+    #[test]
+    fn the_computer_speaks_once() {
+        let arrived = Player::default();
+        let mut whole = arrived.clone();
+        whole.autopilot = true;
+        let mut broken = whole.clone();
+        broken.systems[0] = POOR;
+        assert_eq!(remark(&whole, &whole), None);
+        assert_eq!(remark(&whole, &broken), Some(voice::DAMAGED));
+        assert_eq!(remark(&broken, &broken), None);
+        assert_eq!(remark(&whole, &arrived), Some(voice::ARRIVED));
+        assert_eq!(remark(&arrived, &whole), None);
     }
 
     #[test]

@@ -28,7 +28,7 @@ const SENSITIVITY: f32 = 0.0025;
 /// Taller windows are rendered at half resolution, then a third, and so on.
 const MAX_HEIGHT: u32 = 1100;
 
-const HELP: [&str; 11] = [
+pub const HELP: [&str; 11] = [
     "MOUSE, LEFT BUTTON: LOOK, SHOOT",
     "W A S D: MOVE",
     "SPACE: JUMP",

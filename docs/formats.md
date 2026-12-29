@@ -190,9 +190,12 @@ have. Their places are not in the files; `face.rs` has them from `4119e0` in
 new one; the mouth moves for 36. `CONDISP1` is the display behind the head.
 
 The ship's computer says `VOICE01`-`VOICE18`, one number more than in the
-program (`448d48`): 4 a drone is back, 7 it leaves, 8 it is called, 9 and 10 a
-mission ends well or badly, 12 a ship of a meeting speaks, 14 a jump, 15 the
-time machine, 17 a planet is won. The Russian edition has no such file.
+program (`448d48`): 2 and 3 the autopilot is on and off, 4 a drone is back, 5
+and 6 the view back and ahead, 7 a drone leaves, 8 it is called, 9 and 10 a
+mission ends well or badly, 11 the autopilot arrives, 12 a ship of a meeting
+speaks, 14 a jump, 15 the time machine, 17 a planet is won, 18 a system of the
+ship is nearly broken. 1, 13 and 16 are not understood. The Russian edition has
+no such file.
 
 ## Star map: `STARMAP.LIB`
 
