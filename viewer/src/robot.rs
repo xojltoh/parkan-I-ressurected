@@ -46,6 +46,12 @@ pub const KINDS: [Kind; 10] = [
     kind(107, 120, [1.0, 256.0], [1, 5], &[-50.0, 50.0], 133.0, [30, 30, 20, 20], Some(32)),
 ];
 
+/// What robots of a clan look like, by its number.
+pub fn of_clan(clan: u8) -> usize {
+    const KIND: [usize; 10] = [7, 8, 1, 5, 4, 9, 3, 0, 6, 2];
+    KIND.get(usize::from(clan)).copied().unwrap_or(SMALLEST)
+}
+
 pub const SMALLEST: usize = 2;
 const LARGEST: usize = 6;
 /// The kinds that leave nothing when they break (`100134b3`).
@@ -199,21 +205,11 @@ impl Robot {
         !WITHOUT_REMAINS.contains(&self.kind)
     }
 
-    /// It breaks if less than `least` of its strength is left, and turns to
-    /// who shot otherwise.
-    pub fn damage(&mut self, damage: i32, least: i32, shooter: Point) {
+    /// It breaks if less than `least` of its strength is left.
+    pub fn damage(&mut self, damage: i32, least: i32) {
         self.health -= damage;
         if self.health < least {
             self.begin(Task::Broken);
-        } else {
-            self.notice(shooter);
-        }
-    }
-
-    /// Turns to somebody, unless it is busy.
-    pub fn notice(&mut self, place: Point) {
-        if self.task == Task::Walk {
-            self.face(place);
         }
     }
 

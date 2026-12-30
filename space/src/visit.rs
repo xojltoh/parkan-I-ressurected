@@ -568,10 +568,9 @@ impl Campaign {
                 store.stolen = true;
             }
         }
+        // Those there was no room for are still there (`417eae`).
         let lose = |robots: &mut u8, broken: u32| {
-            let is_empty = deeds.cleared && !stay.own;
-            let broken = u8::try_from(broken).unwrap_or(u8::MAX);
-            *robots = if is_empty { 0 } else { robots.saturating_sub(broken) };
+            *robots = robots.saturating_sub(u8::try_from(broken).unwrap_or(u8::MAX));
         };
         lose(&mut planet.defenders, deeds.broken.guards);
         lose(&mut planet.mine_robots, deeds.broken.miners);

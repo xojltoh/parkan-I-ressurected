@@ -142,6 +142,24 @@ fn a_beaten_colony_changes_hands() {
 }
 
 #[test]
+fn guards_that_had_no_room_keep_a_colony_until_the_next_visit() {
+    let mut campaign = start(8);
+    let planet = first_planet(&campaign);
+    let there = &mut campaign.map.planets[planet];
+    (there.clan, there.mine, there.mine_robots, there.plant_robots) = (3, 2, 4, 0);
+    campaign.stores[planet].stock[EMBRYO] = 0.0;
+    let stay = land(&mut campaign, planet);
+    // All that could be seen are broken.
+    let broken = Robots { guards: stay.robots.guards - 3, ..stay.robots };
+    campaign.leave(&stay, &Deeds { broken, cleared: true, ..Deeds::default() });
+    assert_eq!(campaign.map.planets[planet].clan, 3);
+    let stay = land(&mut campaign, planet);
+    assert_eq!(stay.robots, Robots::default(), "nobody is left to be guarded");
+    campaign.leave(&stay, &Deeds { cleared: true, ..Deeds::default() });
+    assert_eq!(campaign.map.planets[planet].clan, PARKAN);
+}
+
+#[test]
 fn all_fuel_of_the_own_clan_lies_around() {
     for (clan, fuel) in [(3, 25), (PARKAN, 1000)] {
         let mut campaign = start(8);

@@ -249,7 +249,7 @@ impl Session {
         let player = self.has_visited.then(|| self.game.player.clone());
         let extent = match &self.station {
             Some(station) => self.library.survey(&station.world, stay.works)?,
-            None => Extent { levels: 1, with_robots: 1, with_items: 1, ..Extent::default() },
+            None => Extent { zones: 1, levels: 1, with_secrets: 0 },
         };
         let follows_shots = self.game.follows_shots;
         self.game = Game::visit(seed(), extent, stay, relation, player);

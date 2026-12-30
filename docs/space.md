@@ -137,7 +137,13 @@ four to eight levels every planet has, and one for each shaft and shop.
   as there are places. There are two of them for a shaft or shop.
 - Guards can be anywhere: two for each miner and worker, or 25 at places of the
   story, and 10 to 24 on planets that belong to nobody. They fill the first
-  level, and the others get equal shares of the rest, at least one.
+  level, and the others get a share of the rest.
+- A share is what is left divided by the levels nobody has seen, at least one.
+  Levels behind closed doors count as well, so some robots and things stay
+  unseen; they are there the next time. A planet changes hands only when none is
+  left, seen or not (`417eae`).
+- All robots of a clan look the same: guards those of the garrison, the others
+  those of the clan of the planet.
 - Without a mine and plant the relation to the clan of the guards counts, which
   are pirates (clan 2) on planets of nobody.
 
@@ -146,16 +152,16 @@ time it decides anew. Each thing taken from another clan costs 2, so robots of a
 clan that is neutral may attack from the third thing on. Each hit costs 1 and a
 tenth of its damage (`1000c25f`).
 
-Different from the original: a hit makes the robots of the place fight at once,
-whatever the relation is, and only levels one can get to have a share of guards,
-so that all can be found.
+Nobody comes to help who is hit, nor does it turn around.
 
-## Films (`415870`, `415ea0`, `425cc0`)
+## Things in a place (`10027e30`)
 
-`LAND` with a number for the picture of the planet or moon, or one for the class
-of the other ship, then `OUTDOOR`. On the way back `INDOOR`, then `TOFF` with the
-number if it is below 18. `DEATH` in space, `DEATHW` on foot, `FINAL` in Argus.
-A key ends all that follow each other.
+From the last kind to the first, each level gets a share of what is left, one
+of a kind in a place, and fuel in cans of a sixteenth of all (an eighth on moons, half
+in ships). Friends (clans 6, 7 and 9) have everything in the first level with
+stores (rooms of kinds 31 to 40).
 
-How things are spread over the levels of a station is made up, and
-that a computer can be used only once a level is safe.
+Kinds from 13 on are only in secret places. A level with some has them with a
+chance of one in as many levels with secret places as are left; shafts and shops
+do not count. In two stations one such level is out of reach for small colonies.
+Ammunition comes last, where there is still a place.

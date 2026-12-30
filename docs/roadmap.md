@@ -8,7 +8,7 @@ files of an original installation.
    join levels into stations. The next level is seen through an open gate.
 3. **Indoor action** (done): robots, weapons, items, helmet, sound and music,
    saves. Robots behave as in the original, except that they keep away from
-   walls, and that all of a place fight back once one is shot.
+   walls.
 4. **Space game** (done, see `space.md`): star map, flight, fights, colonies,
    trade, missions, contacts, meetings and the story to its end.
 5. **Closer to the original**: computers in the levels, menu, faces and

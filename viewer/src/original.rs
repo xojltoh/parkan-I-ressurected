@@ -2,6 +2,7 @@
 //! `PARKAN="path/to/Parkan" cargo test -- --ignored`.
 
 use crate::film::Projector;
+use crate::game::Game;
 use crate::hud::Hud;
 use crate::library::Library;
 use crate::options::Options;
@@ -12,7 +13,8 @@ use crate::session::{Controls, Session};
 use crate::voyage::{INTRODUCTION, Voyage};
 use crate::walk::{EYE_HEIGHT, floor_below, obstacle};
 use anyhow::{Context, Result, bail, ensure};
-use parkan_space::visit::{Robots, Works};
+use parkan_space::campaign::Campaign;
+use parkan_space::visit::{Place, Robots, Works};
 use std::collections::HashSet;
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
@@ -1572,8 +1574,54 @@ fn the_first_transport_holds_out() -> Result<()> {
     Ok(())
 }
 
-/// Whatever a planet lacks, its secrets are where one can get to, and what is
-/// closed shows it.
+/// Whoever goes everywhere in a small colony finds what is rare there, unless
+/// it is where only larger ones have a way, and most of the guards.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn rare_things_are_found() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let library = Library::open(&game)?;
+    let mut assets = crate::assets::Assets::open(&game, &library)?;
+    let works = Works { shafts: 1, shops: 1 };
+    let mut stay = Campaign::new(1, Vec::new()).go_inside();
+    (stay.own, stay.free, stay.works) = (false, false, Some(works));
+    stay.place = Place::Planet(0, 0);
+    stay.robots = Robots { guards: 8, miners: 2, workers: 2 };
+    stay.finds = vec![(7, 3), (24, 1)];
+    for name in library.world_names() {
+        let is_story = ["JUMPER", "TIME", "TELE", "PRICH"].contains(&name.as_str());
+        if !is_story && !name.starts_with("LAB") {
+            continue;
+        }
+        let world = library.world(&name)?.context("no world")?;
+        let extent = library.survey(&world, stay.works)?;
+        let levels = world.zones.iter().map(|zone| library.raw_level(&zone.level));
+        let levels: Vec<_> = levels.collect::<Result<_>>()?;
+        let there = crate::works::reachable(&world, &levels, stay.works);
+        let zones = world.zones.iter().zip(there).filter_map(|(zone, there)| there.then_some(zone));
+        let scenes = zones.map(|zone| Ok(library.load(&zone.level, stay.works)?.0));
+        let scenes: Vec<_> = scenes.collect::<Result<_>>()?;
+        let (mut rare, mut robots, mut usual) = (0, 0, 0);
+        for seed in 0..50 {
+            let mut game = Game::visit(seed, extent, &stay, 0, None);
+            for (i, scene) in scenes.iter().enumerate() {
+                game.prepare(&i.to_string(), scene, [0.0; 3], &mut assets, &library.palette)?;
+            }
+            let (items, there) = game.inventory();
+            rare += items.iter().filter(|&&item| item == 24).count();
+            usual += items.iter().filter(|&&item| item == 7).count();
+            robots += there;
+        }
+        println!("{name}: {extent:?} rare {rare} usual {usual} robots {robots}");
+        ensure!(rare > 30, "{name}: only {rare} of 50 rare things");
+        ensure!(name.starts_with("LAB") || rare == 50, "{name}: the story needs it");
+        ensure!(usual > 100 && robots > 300, "{name}: {usual} things and {robots} robots");
+    }
+    Ok(())
+}
+
+/// Whatever a planet lacks, what is rare there can be found, and what is closed
+/// shows it.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn mines_and_plants_are_as_large_as_those_of_the_planet() -> Result<()> {
@@ -1584,15 +1632,25 @@ fn mines_and_plants_are_as_large_as_those_of_the_planet() -> Result<()> {
         let extent = |shafts, shops| library.survey(&world, Some(Works { shafts, shops }));
         let (none, some, all) = (extent(0, 0)?, extent(2, 1)?, library.survey(&world, None)?);
         println!("{name}: {none:?} {some:?} {all:?}");
-        ensure!(all.levels == world.zones.len(), "{name}: only {} levels", all.levels);
-        ensure!(none.with_secrets > 0 || all.with_secrets == 0, "{name}: no secrets");
-        ensure!(none.with_screens > 0 || all.with_screens == 0, "{name}: no computer");
-        ensure!(none.with_robots > 0 || all.with_robots == 0, "{name}: no place for robots");
+        ensure!(all.levels == all.zones, "{name}: only {} levels", all.levels);
         if name.starts_with("LAB") {
             ensure!(none.levels < some.levels && some.levels < all.levels, "{name}: {some:?}");
         }
+        let levels = world.zones.iter().map(|zone| library.raw_level(&zone.level));
+        let levels: Vec<_> = levels.collect::<Result<_>>()?;
+        let works = Some(Works { shafts: 0, shops: 0 });
+        let there = crate::works::reachable(&world, &levels, works);
+        let mut secrets = levels.iter().zip(there).filter(|(level, is_there)| {
+            let is_open = |zone: u8| crate::works::is_open(level.rooms[usize::from(zone)], works);
+            *is_there
+                && level
+                    .objects
+                    .iter()
+                    .any(|o| o.kind == crate::library::SECRETS && is_open(o.zone))
+        });
+        ensure!(none.with_secrets == 0 || secrets.next().is_some(), "{name}: secrets out of reach");
         for zone in &world.zones {
-            library.load(&zone.level, Some(Works { shafts: 0, shops: 0 }))?;
+            library.load(&zone.level, works)?;
         }
     }
     Ok(())

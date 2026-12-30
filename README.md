@@ -31,9 +31,10 @@ bring you near, and fly into it. Ships in orbit sell information (Tab, C),
 which leads to the jumper, and that to other stars (M). Fuel is money. In a
 fight, shoot at the amber mark: that is where the target will be.
 Everything in the cockpit can also be clicked: the right button frees the mouse,
-and a click in the window steers again. The menu of the left display leads
-inside your own ship, too. The map is on a display as well: its edges turn it, its
-two buttons show more or less of it, and the other display tells about the chosen
+a click in the window or on the radar marks a ship, and one on the hatches
+beside the radar steers again. The menu of the left display leads inside your
+own ship, too. The map is on a display as well: its edges turn it, its two
+buttons show more or less of it, and the other display tells about the chosen
 star and has the button for the jump.
 
 | In space | | | |

@@ -21,9 +21,8 @@ use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-const ITEMS: i16 = 1001;
 const ROBOTS: i16 = 1002;
-const SECRETS: i16 = 1003;
+pub const SECRETS: i16 = 1003;
 /// The first is `BS1.WAV`.
 const NOISES: RangeInclusive<i16> = 400..=444;
 
@@ -49,15 +48,14 @@ const LAMPS: RangeInclusive<i16> = 300..=304;
 const LAMP_SIZE: f32 = 64.0;
 const LAMP_PICTURES: [&str; 4] = ["LUSTRE1.NGB", "LUSTRE2.NGB", "LUSTRE3.NGB", "LUSTRE4.NGB"];
 
-/// How many levels there are that one can get to, and how many of them have
-/// places for robots, for items, for what is hidden, and computers.
+/// How many levels there are, and how many of them one can get to.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Extent {
+    pub zones: usize,
     pub levels: usize,
-    pub with_robots: usize,
-    pub with_items: usize,
+    /// How many have secret places, without shafts and shops, as only some
+    /// planets have them.
     pub with_secrets: usize,
-    pub with_screens: usize,
 }
 
 /// The game's archives needed to show levels.
@@ -96,29 +94,26 @@ impl Library {
         Level::parse(&self.levels.read(entry)?).with_context(|| file)
     }
 
-    /// What there is in the levels of a station that one can get to.
+    #[cfg(test)]
+    pub fn raw_level(&self, name: &str) -> Result<Level> {
+        self.level(name)
+    }
+
+    /// The levels of a station.
     pub fn survey(&self, world: &World, works: Option<Works>) -> Result<Extent> {
         let levels = world.zones.iter().map(|zone| self.level(&zone.level));
         let levels: Vec<_> = levels.collect::<Result<_>>()?;
-        let reachable = works::reachable(world, &levels, works);
-        let mut extent = Extent::default();
-        for level in
-            levels.iter().zip(reachable).filter_map(|(level, is_there)| is_there.then_some(level))
-        {
-            let has = |kind| {
-                let is_open =
-                    |object: &Object| works::is_open(level.rooms[usize::from(object.zone)], works);
-                usize::from(
-                    level.objects.iter().any(|object| object.kind == kind && is_open(object)),
-                )
-            };
-            extent.levels += 1;
-            extent.with_robots += has(ROBOTS);
-            extent.with_items += has(ITEMS);
-            extent.with_secrets += has(SECRETS);
-            extent.with_screens += usize::from(level.screens().any(|(_, is_ours)| !is_ours));
-        }
-        Ok(extent)
+        let is_work = |name: &str| {
+            let name = name.to_ascii_uppercase();
+            name.starts_with("MINE") || name.starts_with("PLANT")
+        };
+        let has_secrets = |level: &Level| level.objects.iter().any(|o| o.kind == SECRETS);
+        let named = world.zones.iter().zip(&levels);
+        Ok(Extent {
+            zones: levels.len(),
+            levels: works::reachable(world, &levels, works).into_iter().filter(|&is| is).count(),
+            with_secrets: named.filter(|(z, l)| !is_work(&z.level) && has_secrets(l)).count(),
+        })
     }
 
     /// Without what a planet does not have, if it is one.
