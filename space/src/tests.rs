@@ -182,7 +182,11 @@ fn drones_fight_and_come_back() {
     let id = *flight.ships.keys().next().unwrap();
     flight.ships.get_mut(&id).unwrap().hull = 1;
     flight.player.target = Some(Target::Ship(id));
-    assert_eq!(flight.player.drones(), 1);
+    let far = flight.ships[&id].position;
+    flight.ships.get_mut(&id).unwrap().position = add(flight.player.position, [0.0, 0.0, 400.0]);
+    flight.launch_drone();
+    assert_eq!(flight.player.drones(), 1, "too near");
+    flight.ships.get_mut(&id).unwrap().position = far;
     flight.launch_drone();
     assert_eq!(flight.player.drones(), 0);
     // Only the one that is looked at comes back, if one is.

@@ -96,7 +96,7 @@ With a free mouse (right button), a click in the window marks the nearest ship,
 a click on the radar the ship there, and one on the hatches beside it gives the
 mouse back to the ship. The arrows at the right of the window turn the pages of
 the notebook, each shown for 300 ticks. The button R calls the marked drone back
-(`403867`). Different from the original: all come back if none is marked.
+(`403867`); one is only sent to a marked ship that is 500 or more away. Different from the original: all come back if none is marked.
 
 ## Boost (`403470`)
 

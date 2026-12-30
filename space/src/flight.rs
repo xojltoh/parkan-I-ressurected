@@ -21,6 +21,8 @@ pub const ITEMS: usize = 26;
 pub const EMBRYO: usize = 6;
 /// Opens shields of planets.
 pub const PENETRATOR: usize = 25;
+/// How far a ship is away at least that a drone is sent to.
+const DRONE_ROOM: f64 = 500.0;
 const CORPSE: usize = 7;
 pub const FUEL: usize = 8;
 pub const PIRATES: u8 = 2;
@@ -819,8 +821,16 @@ impl Flight {
         can_aim.then(|| add(ship.position, scale(ship.frame.ahead, f64::from(ship.speed) * ticks)))
     }
 
-    /// A fighting drone leaves the player's ship.
+    /// Sends a drone against the marked ship, unless that is too near (`403862`).
     pub fn launch_drone(&mut self) {
+        let target = match self.player.target {
+            Some(Target::Ship(id)) => self.ships.get(&id),
+            _ => None,
+        };
+        let is_far = |ship: &Ship| distance(ship.position, self.player.position) >= DRONE_ROOM;
+        if !target.is_some_and(is_far) {
+            return;
+        }
         let Some(kind) = self.player.take_drone() else { return };
         let class = FIRST_DRONE + kind;
         let frame = self.player.frame;
@@ -828,7 +838,7 @@ impl Flight {
             class,
             clan: PARKAN,
             role: Role::Drone,
-            attacking: self.player.target.is_some(),
+            attacking: true,
             is_from_meeting: false,
             position: add(self.player.position, scale(frame.down, 60.0)),
             frame,
