@@ -152,5 +152,14 @@ made in [docs/releasing.md](docs/releasing.md).
 
 ## License
 
-GPL 3 or later, see [LICENSE](LICENSE). It covers the code, not the pictures of
-the game in `docs/pictures`.
+Copyright (C) 2026 the authors of Parkan resurrected
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It comes without any warranty. See [LICENSE](LICENSE).
+
+The license covers the code of this project only. *Parkan: The Imperial
+Chronicles*, its files, texts, pictures, sounds and name belong to their
+owners; none of the game's files are included. The screenshots in
+`docs/pictures` show the game and belong to them as well.
