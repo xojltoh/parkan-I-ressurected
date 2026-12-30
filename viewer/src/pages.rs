@@ -75,8 +75,12 @@ pub struct Displays {
     pub is_open: bool,
     /// What another ship asks for can be sent.
     pub may_send: bool,
+    /// Nobody answers in the ship that is seen.
+    pub is_silent: bool,
     /// Where the mouse is, while it does not turn the ship.
     pub pointer: Option<[usize; 2]>,
+    /// For how many seconds it has been at the same thing.
+    pub rest: f32,
 }
 
 impl Default for Displays {
@@ -93,7 +97,9 @@ impl Default for Displays {
             signs: Signs::default(),
             is_open: false,
             may_send: false,
+            is_silent: false,
             pointer: None,
+            rest: 0.0,
         }
     }
 }
@@ -129,15 +135,18 @@ impl Displays {
         is_new
     }
 
-    /// Shows a page that the player did not ask for where it disturbs least,
-    /// unless it is already there.
+    /// Shows a page that the player did not ask for in the place of the map,
+    /// beside a pilot or where nothing is, unless it is already there.
     pub fn offer(&mut self, page: Page) -> bool {
         let is_dealing = self.find(Page::Connection).is_some() && self.find(Page::Hold).is_some();
         if self.find(page).is_some() || page == Page::Tracking && is_dealing {
             return false;
         }
-        let beside = self.find(Page::Connection).map(Side::other);
-        let side = beside.or_else(|| self.find(Page::Menu)).unwrap_or(Side::Left);
+        let side = self
+            .find(Page::Map)
+            .or_else(|| self.find(Page::Connection).map(Side::other))
+            .or_else(|| self.find(Page::Menu))
+            .unwrap_or(Side::Left);
         self.show(side, page)
     }
 
@@ -243,6 +252,9 @@ mod tests {
         displays.offer(Page::Hold);
         assert_eq!(displays.pages(), [Page::Hold, Page::Connection]);
         assert!(!displays.offer(Page::Tracking), "it would hide what is paid");
+        displays.show(Side::Right, Page::Map);
+        displays.offer(Page::Tracking);
+        assert_eq!(displays.pages(), [Page::Hold, Page::Tracking], "it takes the map's place");
     }
 
     #[test]

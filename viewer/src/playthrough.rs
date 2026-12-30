@@ -69,7 +69,9 @@ impl Player {
             (player.speed, player.throttle, player.autopilot) = (ship.speed, ship.speed, false);
             let events = self.tick(&Controls { dock: true, ..Controls::default() });
             if events.contains(&Event::Docked(id)) {
-                return self.campaign.board(id);
+                let mut stay = self.campaign.board(id)?;
+                self.campaign.read_news(&mut stay);
+                return Some(stay);
             }
         }
         None

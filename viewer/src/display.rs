@@ -41,6 +41,9 @@ const SCALE: usize = 17;
 /// A planet this large would have a radius of 40 pixels.
 const LARGEST_PLANET: f32 = 3700.0;
 const MERIDIANS: i32 = 6;
+/// Where the shafts and shops are, after their name.
+const WORKS_LEFT: usize = 36;
+const WORKS_STEP: isize = 5;
 /// Pictures of things are squares.
 const GOODS_SIZE: usize = 128;
 /// What the pictures of things show, in their order.
@@ -86,7 +89,8 @@ pub struct Screens {
     ships: Vec<Vec<Sprite>>,
     gauge: Vec<Sprite>,
     scanners: [Sprite; 2],
-    columns: Vec<Sprite>,
+    /// What a planet is like, for each display.
+    columns: [Vec<Sprite>; 2],
     panel: Panel,
 }
 
@@ -113,6 +117,9 @@ impl Screens {
     pub fn open(archive: &Archive, is_russian: bool) -> Result<Self> {
         let picture = |name: &str| sprite(archive, &format!("{name}.NGB"));
         let letter = if is_russian { 'R' } else { 'N' };
+        let columns = |first: usize| {
+            (first..first + 4).map(|i| picture(&format!("LDELEM{i:02}"))).collect::<Result<_>>()
+        };
         Ok(Self {
             backs: [picture("DISP1")?, picture("DISP2")?],
             ships: LOOKS
@@ -131,7 +138,7 @@ impl Screens {
             } else {
                 [picture("LDELEM01")?, picture("LDELEM02")?]
             },
-            columns: (7..11).map(|i| picture(&format!("LDELEM{i:02}"))).collect::<Result<_>>()?,
+            columns: [columns(3)?, columns(7)?],
             panel: Panel {
                 back: picture(if is_russian { "UPPANR01" } else { "UPPAN01" })?,
                 repair: picture("UPPAN02")?,
@@ -206,13 +213,18 @@ impl Screens {
         };
         paint_at(frame, &self.scanners[side as usize], corner, palette);
         let values = [planet.temperature, planet.pressure, planet.organic, planet.minerals];
-        for ((column, value), x) in self.columns.iter().zip(values).zip(columns) {
+        for ((column, value), x) in self.columns[side as usize].iter().zip(values).zip(columns) {
             for i in 0..usize::from(value).min(SCALE) {
                 paint_at(frame, column, [x, TOP + 61 - 2 * i], palette);
             }
         }
         let radius = (planet.radius / LARGEST_PLANET * 40.0) as i32 / MERIDIANS * MERIDIANS;
         globe(frame, [(side.left() + 111) as f64, 360.0], radius.min(36));
+        for (line, count) in [(7, planet.mine), (8, planet.plant)] {
+            let left = line_start(side, line) + WORKS_LEFT;
+            let top = TOP + line * LINE + 4;
+            row(frame, palette, &self.panel.states[1], [left, top], count.into(), WORKS_STEP);
+        }
     }
 
     pub fn panel(&self, frame: &mut Frame, palette: &Palette, player: &Player) {
@@ -377,19 +389,22 @@ impl Goods {
     }
 }
 
-/// Text on a display; the left one leans to the left, the right one to the
-/// right.
+/// The left display leans to the left, the right one to the right.
+fn line_start(side: Side, line: usize) -> usize {
+    if side == Side::Left { LEFT - line } else { RIGHT + line }
+}
+
+/// Text on a display.
 pub fn say(frame: &mut Frame, font: &Font, side: Side, line: usize, color: u32, words: &str) {
-    let left = if side == Side::Left { LEFT - line } else { RIGHT + line };
-    text(frame, font, [left, TOP + line * LINE], color, words);
+    text(frame, font, [line_start(side, line), TOP + line * LINE], color, words);
 }
 
 /// What a click on the last line does, at both of its ends.
 pub fn button(frame: &mut Frame, font: &Font, side: Side, words: &str) {
     let line = LINES - 1;
-    let left = if side == Side::Left { LEFT - line } else { RIGHT + line };
+    let left = line_start(side, line);
     for x in [left + 6, left + 150 - width(font, words)] {
-        text(frame, font, [x, TOP + line * LINE], GREEN, words);
+        text(frame, font, [x, TOP + line * LINE], YELLOW, words);
     }
 }
 

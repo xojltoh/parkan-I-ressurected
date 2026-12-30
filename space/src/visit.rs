@@ -4,19 +4,24 @@
 use crate::campaign::{Campaign, KEY, LARGE_JUMPER, SMALL_JUMPER};
 use crate::contact::LAST_NEWS;
 use crate::economy::{self, CORPSE, FIRST_RARE, GEOLOGIST, SCIENTIST};
-use crate::flight::{BodyKind, CLANS, EMBRYO, Event, FUEL, HATE, ITEMS, Role, ShipId, damage};
+use crate::flight::{
+    BodyKind, CLANS, EMBRYO, Event, FUEL, HATE, ITEMS, PIRATES, Role, ShipId, damage,
+};
 use crate::galaxy::{EMPTY, PARKAN};
 use crate::mission::{Mission, Task};
 use crate::names::ITEM_LIST;
 use crate::player::WHOLE;
 use crate::story::{HEGEMOUNT_HERE, KOSTIN};
 use parkan_formats::dialogue::Topic;
+use parkan_formats::starmap::Planet;
 use serde::{Deserialize, Serialize};
 
 const STATIONS: u8 = 23;
 const MOONS: u8 = 5;
 /// Who guards the places of the story.
 const ELITE: u8 = 25;
+/// The clan that guards the end of the story.
+const HIDERS: u8 = 6;
 const PART_PRICE: u32 = 10;
 /// Fuel in one can, at least.
 const CAN: u32 = 50;
@@ -59,6 +64,10 @@ pub struct Stay {
     #[serde(default)]
     pub free: bool,
     pub robots: Robots,
+    /// The clans that sent the guards and those who work: each has its own
+    /// kind of robots.
+    #[serde(default)]
+    pub makers: Makers,
     /// What of a planet's mine and plant is there. Without it, nothing is
     /// closed.
     #[serde(default)]
@@ -66,11 +75,46 @@ pub struct Stay {
     /// Things that lie around, and how many of each.
     pub finds: Vec<(usize, u32)>,
     pub news: String,
+    /// What becomes of the news once the player has read it.
+    #[serde(default)]
+    unread: Option<Unread>,
     /// What a thing costs, and what is paid for one.
     prices: [u32; ITEMS],
     pays: [u32; ITEMS],
     pub mission: Option<Mission>,
     pub secret: Option<Secret>,
+}
+
+/// News aboard count when the computer is read, not before (`418ad3`).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+enum Unread {
+    /// The next part of the story.
+    Story,
+    /// Only something to remember.
+    Note,
+}
+
+/// Whose robots are in a place.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Makers {
+    pub guards: u8,
+    pub workers: u8,
+}
+
+impl Makers {
+    /// `4165b0`
+    fn of(planet: &Planet, secret: Option<Secret>) -> Self {
+        let guards = match (secret, planet.garrison) {
+            (Some(Secret::Shield), _) => HIDERS,
+            (Some(Secret::Hegemount), _) | (_, EMPTY) => PIRATES,
+            (_, garrison) => garrison,
+        };
+        Self { guards, workers: planet.clan }
+    }
+
+    fn one(clan: u8) -> Self {
+        Self { guards: clan, workers: clan }
+    }
 }
 
 /// Robots by where they are.
@@ -186,13 +230,13 @@ impl Campaign {
             None
         };
         let world = match secret {
-            Some(Secret::Shield) => "ARGUS".to_owned(),
-            Some(Secret::Teleport) => "TELE".to_owned(),
-            Some(Secret::TimeMachine) => "TIME".to_owned(),
-            Some(Secret::Hegemount) => "STATION".to_owned(),
-            None if self.story.besieged == Some(number) => "PRICH".to_owned(),
-            None if has_jumper => "JUMPER".to_owned(),
-            None => format!("LAB{}", planet.picture % STATIONS + 1),
+            Some(Secret::Shield) => "ARGUS",
+            Some(Secret::Teleport) => "TELE",
+            Some(Secret::TimeMachine) => "TIME",
+            Some(Secret::Hegemount) => "STATION",
+            None if self.story.besieged == Some(number) => "PRICH",
+            None if has_jumper => "JUMPER",
+            None => &format!("LAB{}", planet.picture % STATIONS + 1),
         };
         let own = planet.clan == PARKAN;
         let workers = planet.mine_robots.saturating_add(planet.plant_robots);
@@ -218,9 +262,9 @@ impl Campaign {
         if matches!(secret, Some(Secret::Hegemount | Secret::Shield)) {
             self.flight.relations[2] = -1000;
         }
+        let makers = Makers::of(planet, secret);
         let clan = clan.min(8);
-        let relation = self.flight.relations[usize::from(clan)];
-        let anger = economy::anger(relation);
+        let anger = economy::anger(self.flight.relations[usize::from(clan)]);
         let random = &mut self.flight.random;
         let mut price = |item: usize| {
             let base = ITEM_LIST[item].price;
@@ -245,9 +289,9 @@ impl Campaign {
         }
         let store = &self.stores[number];
         // Rockets and drones are locked away, and all but some of the fuel, but
-        // not from the player's own clan (`417861`).
+        // not from those who ask for no fuel (`417861`).
         let loose = |item: usize| match item {
-            FUEL if own => store.count(FUEL),
+            FUEL if free => store.count(FUEL),
             FUEL => store.count(FUEL) / LOOSE,
             _ => store.count(item),
         };
@@ -257,14 +301,16 @@ impl Campaign {
         let mission = if secret.is_none() { self.offer_mission(body, number) } else { None };
         Stay {
             place: Place::Planet(body, number),
-            world,
+            world: world.to_owned(),
             clan,
             own,
             free,
             robots,
+            makers,
             works,
             finds,
             news,
+            unread: None,
             prices,
             pays,
             mission,
@@ -312,13 +358,15 @@ impl Campaign {
         Stay {
             place: Place::Moon(body, number),
             world,
-            clan: crate::flight::PIRATES,
+            clan: PIRATES,
             own: false,
             free: false,
             robots: Robots::guards(robots),
+            makers: Makers::one(crate::story::local(&self.map, self.flight.system)),
             works: None,
             finds: if fuel > 0 { vec![(FUEL, fuel)] } else { Vec::new() },
             news: format!("FUEL OF THE PLANETS. {}.", known.join("; ")),
+            unread: None,
             prices: [0; ITEMS],
             pays: [0; ITEMS],
             mission: None,
@@ -333,23 +381,15 @@ impl Campaign {
         // Where a game starts, everybody knows how it goes on (`4186a5`).
         let begins = self.map.systems[self.flight.system].event == crate::script::RESCUE
             && self.story.step == 0;
-        let from_script = self.is_from_script(id);
-        let news = if wanderer {
-            self.note(KOSTIN.to_owned());
-            KOSTIN.to_owned()
-        } else if begins {
-            if from_script && ship.role == Role::Transport {
-                self.trigger(crate::script::RESCUE, 6);
-            }
-            // There is nothing more to be heard from them.
-            self.map.systems[self.flight.system].event = 0;
-            self.tell()
-        } else if self.has_news()
-            && (ship.clan == 2 && self.story.step == 11 || self.flight.random.once_in(3))
+        let (news, unread) = if wanderer {
+            (KOSTIN.to_owned(), Some(Unread::Note))
+        } else if begins
+            || self.has_news()
+                && (ship.clan == 2 && self.story.step == 11 || self.flight.random.once_in(3))
         {
-            self.tell()
+            (self.next_news(), Some(Unread::Story))
         } else {
-            self.services()
+            (self.services(), None)
         };
         let loose = |(item, &count): (usize, &u32)| match item {
             EMBRYO => (item, 0),
@@ -393,14 +433,39 @@ impl Campaign {
             own: is_free(ship.clan),
             free: is_free(ship.clan),
             robots: Robots::guards(robots),
+            makers: Makers::one(ship.clan),
             works: None,
             finds,
             news,
+            unread,
             prices: [0; ITEMS],
             pays: [0; ITEMS],
             mission: None,
             secret: None,
         })
+    }
+
+    /// The player reads the news in a computer. Who leaves without that has
+    /// learned nothing, and may hear the same again.
+    pub fn read_news(&mut self, stay: &mut Stay) {
+        match stay.unread.take() {
+            Some(Unread::Story) => {
+                let system = self.flight.system;
+                if self.map.systems[system].event == crate::script::RESCUE {
+                    if let Place::Ship(id) = stay.place
+                        && self.is_from_script(id)
+                        && self.flight.ships.get(&id).is_some_and(|s| s.role == Role::Transport)
+                    {
+                        self.trigger(crate::script::RESCUE, 6);
+                    }
+                    // There is nothing more to be heard from them.
+                    self.map.systems[system].event = 0;
+                }
+                self.learn(&stay.news);
+            }
+            Some(Unread::Note) => self.note(stay.news.clone()),
+            None => {}
+        }
     }
 
     /// Leaves the cockpit for the room behind it.
@@ -412,9 +477,11 @@ impl Campaign {
             own: true,
             free: true,
             robots: Robots::default(),
+            makers: Makers::one(PARKAN),
             works: None,
             finds: Vec::new(),
             news: self.services(),
+            unread: None,
             prices: [0; ITEMS],
             pays: [0; ITEMS],
             mission: None,

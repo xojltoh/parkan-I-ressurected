@@ -10,7 +10,7 @@ use parkan_formats::font::Font;
 use parkan_formats::image::Palette;
 use parkan_formats::sprite::Sprite;
 use parkan_space::campaign::{Campaign, LARGE_JUMPER, SMALL_JUMPER};
-use parkan_space::flight::{BodyKind, Target};
+use parkan_space::flight::BodyKind;
 use parkan_space::galaxy::PARKAN;
 use parkan_space::names;
 use std::collections::BTreeSet;
@@ -377,7 +377,7 @@ impl Chart {
         let sector = |i: usize| usize::from(campaign.map.systems[i].sector) % SECTORS * SIZES;
         let Mark::System(star) = dot.mark else {
             let size = usize::from(dot.depth > 0.0);
-            let is_target = |body| campaign.flight.player.target == Some(Target::Body(body));
+            let is_target = |body| campaign.flight.player.planet == Some(body);
             return match dot.mark {
                 Mark::Body(body) if campaign.flight.bodies[body].kind != BodyKind::Star => {
                     (PLANETS + size, is_target(body).then_some(CHOSEN_PLANET + size))
@@ -598,7 +598,7 @@ mod tests {
         // The ship may be before it.
         campaign.flight.player.position = [0.0; 3];
         assert!(chart.pick(&mut campaign, Side::Right, at));
-        assert_eq!(campaign.flight.player.target, Some(Target::Body(planet)));
+        assert_eq!(campaign.flight.player.planet, Some(planet));
     }
 
     #[test]

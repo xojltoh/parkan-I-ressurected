@@ -80,8 +80,29 @@ second map (`STARSEC1.DBN`) with the base Argus.
   weaker guns by a better one (`421060`), the key by the jump to the teleport.
 
 Whoever lands at Hegemount reads there where the teleport is (`416aff`).
-Different from the original: news aboard ships counts when the player comes
-aboard, not when the computer is read.
+News aboard ships and in stations counts when a computer there is read
+(`418ad3`), and is as good as unheard until then.
+
+## Targets and displays (`431923`, `414350`)
+
+The marked ship and the marked planet do not depend on each other; the
+autopilot flies to the planet. Without a marked ship, any that comes within
+reach of the radar is marked as if it had called. Fighters of class 2 are only seen
+by the super radar. When nobody is left, both displays go back to their menus.
+A page comes in the place of the map, else beside the pilot, else instead of a
+menu, else on the left.
+
+With a free mouse (right button), a click in the window marks the nearest ship,
+a click on the radar the ship there, and one on the hatches beside it gives the
+mouse back to the ship. The arrows at the right of the window turn the pages of
+the notebook, each shown for 300 ticks. The button R calls the marked drone back
+(`403867`). Different from the original: all come back if none is marked.
+
+## Boost (`403470`)
+
+The speed grows from cruise towards the fastest by the part of a reserve that
+is left. It sinks by 0.001 for each tick with the boost, and grows by 0.005
+without. After it, the ship keeps its full cruising speed.
 
 ## Meetings (`421220`)
 

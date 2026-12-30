@@ -1,6 +1,6 @@
 //! The player's ship: energy, damage, weapons and what it carries.
 
-use crate::class::{self, CLASSES, Class, GUN_POWER};
+use crate::class::{self, CLASSES, Class, GUN_POWER, STEALTHY};
 use crate::flight::{BodyKind, EMBRYO, Event, FUEL, Flight, ITEMS, Owner, Ship, ShipId, Target};
 use crate::random::Random;
 use crate::vector::{
@@ -36,6 +36,7 @@ const POWER_GENERATOR: usize = 16;
 const NUCLEAR_GUN: usize = 17;
 const PROTON_GUN: usize = 19;
 const LASER_GUN: usize = 22;
+const SUPER_RADAR: usize = 23;
 const LASER: usize = 3;
 const MISSILE_ITEMS: [usize; 2] = [0, 1];
 
@@ -43,6 +44,10 @@ const MISSILE_ITEMS: [usize; 2] = [0, 1];
 const SHOT_ENERGY: i32 = 5;
 const MISSILE_PAUSE: u64 = 40;
 const MINE_PAUSE: u64 = 30;
+/// How much of the reserve for the boost each tick takes, and gives back
+/// (`43131c`).
+const BOOST_TAKES: f64 = 0.001;
+const BOOST_RESTS: f64 = 0.005;
 /// A quarter turn has this many steps, and ships turn up to twelve per tick.
 const TURN_STEP: f64 = 1.570_75 / 640.0;
 const FASTEST_TURN: f64 = 12.0;
@@ -95,6 +100,11 @@ pub struct Player {
     /// The body that was chosen last in this system.
     #[serde(default)]
     pub planet: Option<usize>,
+    /// How much faster than cruising the boost is, from 0 to 1.
+    #[serde(default = "full_reserve")]
+    reserve: f64,
+    #[serde(default)]
+    is_boosted: bool,
     spin: Vector,
     next_shot: u64,
     next_missile: u64,
@@ -102,6 +112,10 @@ pub struct Player {
     next_charge: u64,
     next_shield: u64,
     next_repair: [u64; SYSTEMS],
+}
+
+fn full_reserve() -> f64 {
+    1.0
 }
 
 /// Which ship to choose as the target.
@@ -148,6 +162,8 @@ impl Default for Player {
             autopilot: false,
             course: None,
             planet: None,
+            reserve: full_reserve(),
+            is_boosted: false,
             spin: [0.0; 3],
             next_shot: 0,
             next_missile: 0,
@@ -161,7 +177,9 @@ impl Default for Player {
 
 impl Player {
     pub(crate) fn is_valid(&self) -> bool {
-        self.missile < MISSILE_ITEMS.len() && self.systems.iter().all(|value| *value <= WHOLE)
+        self.missile < MISSILE_ITEMS.len()
+            && (0.0..=1.0).contains(&self.reserve)
+            && self.systems.iter().all(|value| *value <= WHOLE)
     }
 
     pub fn is_dead(&self) -> bool {
@@ -196,6 +214,21 @@ impl Player {
 
     pub fn fastest(&self) -> i32 {
         self.pace(30.0)
+    }
+
+    /// The boost gets weaker while it is on. After it the ship goes on as fast
+    /// as it can without (`403470`).
+    fn wanted_speed(&mut self, controls: &Controls) -> i32 {
+        let cruise = self.cruise();
+        let was_boosted = std::mem::replace(&mut self.is_boosted, controls.boost);
+        if controls.boost {
+            self.reserve = (self.reserve - BOOST_TAKES).max(0.0);
+            return cruise + whole_number(f64::from(self.fastest() - cruise) * self.reserve);
+        }
+        self.reserve = (self.reserve + BOOST_RESTS).min(1.0);
+        let throttle = if was_boosted { cruise } else { self.throttle };
+        self.throttle = (throttle + controls.faster).clamp(-cruise, cruise);
+        self.throttle
     }
 
     /// How far ships are seen and heard.
@@ -322,9 +355,7 @@ impl Flight {
             *spin += (goal - *spin).clamp(-1.0, 1.0);
         }
         player.frame = player.frame.turned(scale(player.spin, TURN_STEP));
-        let (cruise, fastest) = (player.cruise(), player.fastest());
-        player.throttle = (player.throttle + controls.faster).clamp(-cruise, cruise);
-        let goal = if controls.boost { fastest } else { player.throttle };
+        let goal = player.wanted_speed(controls);
         player.speed += (goal - player.speed).clamp(-1, 1);
         player.position = add(player.position, scale(player.frame.ahead, player.speed.into()));
         if controls.fire {
@@ -341,22 +372,13 @@ impl Flight {
         }
     }
 
-    /// To the target, or from a ship that is near on to the chosen planet.
-    /// Returns whether there is one.
+    /// To the marked planet (`403bd0`), or to the target if there is none.
+    /// Returns whether there is one of them.
     pub fn start_autopilot(&mut self) -> bool {
-        let player = &self.player;
-        let planet = player.planet.map(Target::Body);
-        let is_far = |target: &Target| {
-            let away = self.place(*target).map(|place| length(subtract(place, player.position)));
-            away.is_some_and(|away| away > NEAR_SHIP)
-        };
-        let target = player.target.filter(|target| {
-            planet.is_none() || matches!(target, Target::Body(_)) || is_far(target)
-        });
-        let course = target.or(planet);
-        self.player.course = course;
-        self.player.autopilot = course.is_some();
-        self.player.autopilot
+        let player = &mut self.player;
+        player.course = player.planet.map(Target::Body).or(player.target);
+        player.autopilot = player.course.is_some();
+        player.autopilot
     }
 
     fn follow_autopilot(&mut self) {
@@ -452,13 +474,20 @@ impl Flight {
         self.fire_missile(Owner::Player, kind, target, start);
     }
 
+    /// Whether the radar shows a ship.
+    pub fn detects(&self, ship: &Ship) -> bool {
+        let player = &self.player;
+        distance(ship.position, player.position) < player.radar()
+            && (ship.class != STEALTHY || player.has(SUPER_RADAR))
+    }
+
     /// Chooses one of the ships in reach of the radar.
     /// Returns false, and keeps the target, if there are none.
     pub fn choose_target(&mut self, choice: Choice) -> bool {
-        let (player, radar) = (&self.player, self.player.radar());
+        let player = &self.player;
         let see = |ship: &Ship| player.frame.see(subtract(ship.position, player.position));
-        let seen = self.ships.iter().map(|(&id, ship)| (id, see(ship)));
-        let seen: Vec<_> = seen.filter(|&(_, place)| length(place) < radar).collect();
+        let seen = self.ships.iter().filter(|(_, ship)| self.detects(ship));
+        let seen: Vec<_> = seen.map(|(&id, ship)| (id, see(ship))).collect();
         // They keep their order, wherever they fly.
         let current = seen.iter().position(|&(id, _)| player.target == Some(Target::Ship(id)));
         let chosen = match choice {

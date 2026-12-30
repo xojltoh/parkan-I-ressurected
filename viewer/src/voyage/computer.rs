@@ -39,6 +39,9 @@ impl Voyage {
         }
         self.sounds.push(("CONT.WAV", 0.5));
         let place = Place::default();
+        if let Some(stay) = &mut self.state.stay {
+            self.state.campaign.read_news(stay);
+        }
         self.page = Some(Page::Computer(Use { is_ours, place, before: None, transformed: 0 }));
     }
 

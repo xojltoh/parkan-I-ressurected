@@ -1,7 +1,8 @@
 //! What the mouse does: it turns the ship, or points at things.
 
 use super::{MOUSE, Page, Voyage};
-use crate::controls::{self, Order, Signs};
+use crate::cockpit::{near_in_window, on_radar};
+use crate::controls::{self, Order, Shape, Signs};
 use crate::display::Side;
 use crate::pages::{self, Displays};
 use crate::session::Session;
@@ -25,6 +26,11 @@ impl Voyage {
         if let Some(Page::Computer(computer)) = &mut self.page {
             computer.place.mouse = Some(mouse);
         }
+        let pages = self.displays.pages();
+        if self.pointer.map(|at| controls::order(at, pages)) != Some(controls::order(mouse, pages))
+        {
+            self.displays.rest = 0.0;
+        }
         self.pointer = Some(mouse);
     }
 
@@ -33,16 +39,17 @@ impl Voyage {
         let mut displays = self.displays;
         displays.pointer = self.pointer.filter(|_| self.is_pointing());
         displays.may_send = self.may_send();
+        displays.is_silent = self.heard.is_none();
         displays.signs = Signs {
             may_dock: self.messages.iter().any(|(text, _)| text == "D: DOCK"),
-            has_messages: !self.messages.is_empty(),
+            shows_note: self.note.is_some(),
             ..self.displays.signs
         };
         displays
     }
 
-    /// The right button, as in the original: it frees the mouse, and leads to
-    /// the menu of the display.
+    /// The right button (`402d04`): it frees the mouse, leads to the menu of a
+    /// display, and lets the mouse steer again elsewhere.
     pub fn click_right(&mut self) {
         if self.has_page() || !self.is_in_space() || self.films.is_showing() || self.is_over() {
             return;
@@ -53,16 +60,12 @@ impl Voyage {
             self.is_pointing = true;
             self.displays.is_open = false;
             self.mouse = [0.0; 2];
-            if self.displays.page(self.displays.active) == pages::Page::Map {
-                return;
-            }
         } else if let Some(side) = display {
             self.displays.active = side;
+            self.show(pages::Page::Menu);
         } else {
             self.is_pointing = false;
-            return;
         }
-        self.show(pages::Page::Menu);
     }
 
     /// The left button is not held any more.
@@ -91,6 +94,20 @@ impl Voyage {
         }
     }
 
+    fn flight(&self) -> &Flight {
+        &self.state.campaign.flight
+    }
+
+    /// How the mouse looks where it is.
+    pub fn shape(&self) -> Shape {
+        match self.pointer {
+            Some(at) if !self.has_page() && self.is_pointing() => {
+                controls::shape(at, self.displays.pages())
+            }
+            _ => Shape::Arrow,
+        }
+    }
+
     fn follow_order(&mut self, session: &mut Session, order: Order) -> Result<()> {
         let Flight { player, .. } = &mut self.state.campaign.flight;
         match order {
@@ -113,6 +130,15 @@ impl Voyage {
             Order::GoInside => {
                 let stay = self.state.campaign.go_inside();
                 return self.go_aboard(session, stay);
+            }
+            Order::Note(is_forward) => self.turn_note(is_forward),
+            Order::Mark => {
+                let ship = self.pointer.and_then(|at| near_in_window(self.flight(), at));
+                self.choose_ship(ship);
+            }
+            Order::Pick => {
+                let ship = self.pointer.and_then(|at| on_radar(self.flight(), at));
+                self.choose_ship(ship);
             }
             Order::Steer => self.is_pointing = false,
         }

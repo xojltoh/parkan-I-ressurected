@@ -49,6 +49,8 @@ pub const CLASSES: [Class; 15] = [
     class(("CAKE", [15, 30, 1700, 24, 12], [1, 2], 30, TWO)),
 ];
 /// Those of all clans.
+/// The radar shows them to nobody without a super radar (`40ff40`).
+pub const STEALTHY: usize = 2;
 pub const CRUISER: usize = 7;
 pub const CARGO: usize = 8;
 pub const ORBITER: usize = 9;

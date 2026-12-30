@@ -1,7 +1,7 @@
 //! The instruments of the player's ship.
 
 use crate::bearings::{self, Bearings};
-use crate::controls::{self, Controls};
+use crate::controls::{self, Controls, Order};
 use crate::display::{self, Goods, Screens, Side};
 use crate::face::{Faces, Speaker};
 use crate::hud::{
@@ -19,7 +19,7 @@ use parkan_formats::sprite::Sprite;
 use parkan_formats::starmap::StarMap;
 use parkan_space::campaign::Campaign;
 use parkan_space::class::{CLASSES, FIRST_DRONE};
-use parkan_space::flight::{BodyKind, Flight, HATE, Role, Ship, Target};
+use parkan_space::flight::{BodyKind, Flight, HATE, Role, Ship, ShipId, Target};
 use parkan_space::names;
 use parkan_space::vector::{Vector, distance, length, scale, subtract};
 use std::ops::Range;
@@ -43,6 +43,9 @@ const LINE: usize = 10;
 /// Where a display says that it has nothing to show.
 const NOTHING: usize = 400;
 const MOST_LINES: usize = 8;
+/// Seconds after which it is said what the mouse points at, and no more
+/// (`407905`).
+const HINT_TIME: Range<f32> = 1.0..3.0;
 const DAY: u64 = 86_400;
 const MONTHS: [u64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 /// Pixels at a distance of one.
@@ -113,7 +116,12 @@ impl Cockpit {
         self.radar(frame, flight);
         for side in Side::BOTH {
             let draw = |frame: &mut Frame, page| match page {
-                Page::Connection => self.connection(frame, speaker, side),
+                Page::Connection => {
+                    self.connection(frame, speaker, side);
+                    if displays.is_silent {
+                        self.nothing(frame, side, "NO OPPONENT AVAILABLE");
+                    }
+                }
                 Page::Planet => self.planet(frame, map, flight, side),
                 Page::Map => {
                     let place = (side, displays.pointer);
@@ -153,19 +161,31 @@ impl Cockpit {
     }
 
     /// Says what the mouse points at.
-    pub fn hint(&self, frame: &mut Frame, displays: &Displays) {
-        if let Some(at) = displays.pointer {
-            controls::hint(frame, &self.small, at, displays.pages());
+    pub fn hint(&self, frame: &mut Frame, flight: &Flight, displays: &Displays) {
+        let Some(at) = displays.pointer else { return };
+        let id = match controls::order(at, displays.pages()) {
+            Some(Order::Pick) => on_radar(flight, at),
+            Some(Order::Mark) => near_in_window(flight, at),
+            _ => None,
+        };
+        let ship = id.and_then(|id| flight.ships.get(&id)).map(|ship| {
+            let clan = names::CLAN_NAMES[usize::from(ship.clan)];
+            format!("SHIP OF CLAN {clan}: {}", CLASSES[ship.class].name)
+        });
+        if ship.is_some() || HINT_TIME.contains(&displays.rest) {
+            controls::hint(frame, &self.small, at, displays.pages(), ship.as_deref());
         }
     }
 
     /// Between the buttons at the bottom of the window, the last text lowest.
-    pub fn say(&self, frame: &mut Frame, texts: &[&str]) {
-        let lines = texts.iter().flat_map(|text| wrap(&self.small, text, SAYINGS[1]));
+    pub fn say(&self, frame: &mut Frame, texts: &[(&str, u32)]) {
+        let lines = texts.iter().flat_map(|&(text, color)| {
+            wrap(&self.small, text, SAYINGS[1]).into_iter().map(move |line| (line, color))
+        });
         let lines: Vec<_> = lines.collect();
-        for (i, line) in lines.iter().rev().take(MOST_LINES).enumerate() {
+        for (i, (line, color)) in lines.iter().rev().take(MOST_LINES).enumerate() {
             let x = SAYINGS[0] + SAYINGS[1].saturating_sub(width(&self.small, line)) / 2;
-            text(frame, &self.small, [x, LAST_LINE - i * LINE], GREEN, line);
+            text(frame, &self.small, [x, LAST_LINE - i * LINE], *color, line);
         }
     }
 
@@ -209,7 +229,7 @@ impl Cockpit {
     fn nothing(&self, frame: &mut Frame, side: Side, words: &str) {
         let [middle, _] = side.middle();
         let x = middle - width(&self.small, words) / 2;
-        text(frame, &self.small, [x, NOTHING], GREEN, words);
+        text(frame, &self.small, [x, NOTHING], YELLOW, words);
     }
 
     fn connection(&self, frame: &mut Frame, speaker: Option<&Speaker>, side: Side) {
@@ -217,16 +237,15 @@ impl Cockpit {
             self.faces.draw(frame, speaker, &self.small, &self.palette, side);
         } else {
             self.screens.back(frame, &self.palette, side);
-            self.nothing(frame, side, "NO OPPONENT AVAILABLE");
         }
     }
 
     fn planet(&self, frame: &mut Frame, map: &StarMap, flight: &Flight, side: Side) {
         self.screens.back(frame, &self.palette, side);
-        let say = |frame: &mut Frame, line, color, words: &str| {
-            display::say(frame, &self.small, side, line, color, words);
+        let say = |frame: &mut Frame, line, words: &str| {
+            display::say(frame, &self.small, side, line, YELLOW, words);
         };
-        let Some(body) = flight.shown_body().and_then(|body| flight.bodies.get(body)) else {
+        let Some(body) = flight.player.planet.and_then(|body| flight.bodies.get(body)) else {
             self.nothing(frame, side, "NO PLANET SELECTED");
             return;
         };
@@ -234,12 +253,20 @@ impl Cockpit {
             let planet = &map.planets[planet];
             self.screens.planet(frame, &self.palette, planet, side);
             let clan = names::CLAN_NAMES[usize::from(planet.clan)];
-            say(frame, 1, attitude(flight, planet.clan, Role::Guard), clan);
-            say(frame, 6, WHITE, &format!("MINE {}  PLANT {}", planet.mine, planet.plant));
+            say(frame, 1, &format!("CLAN: {clan}"));
+            let orbit = length(body.position) as u64;
+            let moons = planet.satellites.len();
+            say(frame, 6, &format!("ORBIT: {orbit:06}; SATELLITES: {moons}"));
+            say(frame, 7, "MINERY:");
+            say(frame, 8, "PLANT:");
         }
-        say(frame, 0, GREEN, &names::body(map, body));
+        let name = match body.kind {
+            BodyKind::Planet(planet) => format!("PLANET: {:02}", map.planets[planet].order + 1),
+            _ => names::body(map, body),
+        };
+        say(frame, 0, &name);
         let away = distance(body.position, flight.player.position);
-        say(frame, display::LINES - 1, WHITE, &format!("DISTANCE: {}", long(away)));
+        say(frame, display::LINES - 1, &format!("DISTANCE: {}", long(away)));
     }
 
     fn ship(&self, frame: &mut Frame, flight: &Flight, ship: &Ship, side: Side) {
@@ -271,19 +298,13 @@ impl Cockpit {
     /// A box around the target, where to shoot, and the ring in the middle.
     fn mark_target(&self, frame: &mut Frame, flight: &Flight) {
         let player = &flight.player;
-        let see = |place: Vector| player.frame.see(subtract(place, player.position));
-        // In the window, from its middle, if it is there.
-        let find = |place: Vector| {
-            let [right, down, ahead] = see(place);
-            let at = [right, down].map(|side| side / ahead.max(1.0) * FOCAL);
-            let is_inside = ahead > 0.0
-                && at[0].abs() < WINDOW_SIDE
-                && (-WINDOW_ABOVE..WINDOW_BELOW).contains(&at[1]);
-            is_inside.then_some(at)
-        };
+        let find = |place: Vector| seen(flight, place);
         let mut way = None;
-        if let Some((target, place)) = player.target.and_then(|t| Some((t, flight.place(t)?))) {
-            let [right, down, ahead] = see(place);
+        let marked = [player.planet.map(Target::Body), player.target];
+        for target in marked.into_iter().flatten() {
+            let Some(place) = flight.place(target) else { continue };
+            let [right, down, ahead] = player.frame.see(subtract(place, player.position));
+            // To the ship, if there is one.
             way = Some(
                 find(place).unwrap_or(
                     [right, down]
@@ -333,13 +354,9 @@ impl Cockpit {
         let player = &flight.player;
         let mut places = Vec::new();
         let mut mark = |place: Vector, kind: usize| {
-            let place = player.frame.see(subtract(place, player.position));
-            let away = length(place);
-            if away <= player.radar() {
-                places.push((scale(place, (RADAR_REACH / away.max(1.0)).min(1.0)), kind));
-            }
+            places.extend(Blip::of(flight, place).map(|blip| (blip, kind)));
         };
-        for (&id, ship) in &flight.ships {
+        for (&id, ship) in flight.ships.iter().filter(|(_, ship)| flight.detects(ship)) {
             let kind = match attitude(flight, ship.clan, ship.role) {
                 _ if player.target != Some(Target::Ship(id)) => 0,
                 RED => 1,
@@ -351,21 +368,89 @@ impl Cockpit {
         flight.missiles.iter().for_each(|missile| mark(missile.position, 2));
         flight.capsules.iter().for_each(|capsule| mark(capsule.position, 3));
         // The lowest are behind the others.
-        places.sort_by(|(a, _), (b, _)| b[1].total_cmp(&a[1]));
-        for ([right, down, ahead], kind) in places {
-            let nearness = match ahead / RADAR_REACH {
-                0.5.. => 0,
-                0.0.. => 1,
-                -0.5.. => 2,
-                _ => 3,
-            };
-            let half = if kind == 2 || kind == 3 { 2.0 } else { 4.0 + nearness as f64 };
-            let x = RADAR[0] + right * RADAR_SIZE / RADAR_REACH - half;
-            let y = RADAR[1] + (down * RADAR_SIZE - ahead * RADAR_TILT) / RADAR_REACH - half;
-            let marker = &self.markers[kind * 4 + nearness];
-            paint_at(frame, marker, [x, y].map(|side| side as usize), &self.palette);
+        places.sort_by(|(a, _), (b, _)| b.down.total_cmp(&a.down));
+        for (blip, kind) in places {
+            let half = if kind == 2 || kind == 3 { 2.0 } else { blip.half() };
+            let marker = &self.markers[kind * 4 + blip.nearness];
+            let corner = blip.at.map(|side| (side - half) as usize);
+            paint_at(frame, marker, corner, &self.palette);
         }
     }
+}
+
+/// Something on the radar.
+struct Blip {
+    /// The middle, on the screen.
+    at: [f64; 2],
+    /// How far below the player.
+    down: f64,
+    /// Those behind are nearer to the eye, and larger.
+    nearness: usize,
+}
+
+impl Blip {
+    /// Nothing for what is out of reach.
+    fn of(flight: &Flight, place: Vector) -> Option<Self> {
+        let player = &flight.player;
+        let place = player.frame.see(subtract(place, player.position));
+        let away = length(place);
+        if away > player.radar() {
+            return None;
+        }
+        let [right, down, ahead] = scale(place, (RADAR_REACH / away.max(1.0)).min(1.0));
+        let nearness = match ahead / RADAR_REACH {
+            0.5.. => 0,
+            0.0.. => 1,
+            -0.5.. => 2,
+            _ => 3,
+        };
+        let at = [
+            RADAR[0] + right * RADAR_SIZE / RADAR_REACH,
+            RADAR[1] + (down * RADAR_SIZE - ahead * RADAR_TILT) / RADAR_REACH,
+        ];
+        Some(Self { at, down, nearness })
+    }
+
+    /// Of a ship.
+    fn half(&self) -> f64 {
+        4.0 + self.nearness as f64
+    }
+}
+
+/// How far two places on the screen are apart, as the original counts.
+fn apart(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).abs() + (a[1] - b[1]).abs()
+}
+
+/// The ship on the radar at a place of the screen (`40ff40`).
+pub fn on_radar(flight: &Flight, at: [usize; 2]) -> Option<ShipId> {
+    let at = at.map(|side| side as f64);
+    let ships = flight.ships.iter().filter(|(_, ship)| flight.detects(ship));
+    let blips = ships.filter_map(|(&id, ship)| {
+        let blip = Blip::of(flight, ship.position)?;
+        let is_hit = [0, 1].iter().all(|&i| (blip.at[i] - at[i]).abs() < blip.half());
+        is_hit.then(|| (id, apart(blip.at, at)))
+    });
+    blips.min_by(|(_, a), (_, b)| a.total_cmp(b)).map(|(id, _)| id)
+}
+
+/// The ship in the window that is nearest to a place of the screen, if the
+/// radar reaches it (`403eef`).
+pub fn near_in_window(flight: &Flight, at: [usize; 2]) -> Option<ShipId> {
+    let at = [0, 1].map(|i| at[i] as f64 - bearings::MIDDLE[i]);
+    let ships = flight.ships.iter().filter(|(_, ship)| flight.detects(ship));
+    let ships = ships.filter_map(|(&id, ship)| Some((id, apart(seen(flight, ship.position)?, at))));
+    ships.min_by(|(_, a), (_, b)| a.total_cmp(b)).map(|(id, _)| id)
+}
+
+/// Where something is in the window, from its middle, if it is there.
+fn seen(flight: &Flight, place: Vector) -> Option<[f64; 2]> {
+    let player = &flight.player;
+    let [right, down, ahead] = player.frame.see(subtract(place, player.position));
+    let at = [right, down].map(|side| side / ahead.max(1.0) * FOCAL);
+    let is_inside =
+        ahead > 0.0 && at[0].abs() < WINDOW_SIDE && (-WINDOW_ABOVE..WINDOW_BELOW).contains(&at[1]);
+    is_inside.then_some(at)
 }
 
 /// What was seen where a display is.
@@ -440,6 +525,34 @@ fn long(away: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ships_are_picked_where_they_are_drawn() {
+        let mut map = parkan_space::galaxy::create(&mut parkan_space::random::Random::new(5));
+        let mut flight = Flight::new(&mut map, 5);
+        let ship = flight.ships.values().next().unwrap().clone();
+        flight.ships.clear();
+        let player = flight.player.position;
+        let frame = flight.player.frame;
+        for (id, [right, ahead]) in
+            [[-300.0, 1000.0], [300.0, 1000.0], [0.0, -1500.0]].into_iter().enumerate()
+        {
+            let mut ship = ship.clone();
+            let aside = scale(frame.right, right);
+            let away = parkan_space::vector::add(aside, scale(frame.ahead, ahead));
+            ship.position = parkan_space::vector::add(player, away);
+            flight.ships.insert(u32::try_from(id).unwrap(), ship);
+        }
+        assert_eq!(near_in_window(&flight, [200, 200]), Some(0));
+        assert_eq!(near_in_window(&flight, [400, 200]), Some(1));
+        for (&id, ship) in &flight.ships {
+            let blip = Blip::of(&flight, ship.position).unwrap();
+            assert_eq!(on_radar(&flight, blip.at.map(|side| side as usize)), Some(id));
+        }
+        assert_eq!(on_radar(&flight, [320, 330]), None);
+        flight.player.position[0] += 1e6;
+        assert_eq!(near_in_window(&flight, [200, 200]), None);
+    }
 
     #[test]
     fn time_is_readable() {

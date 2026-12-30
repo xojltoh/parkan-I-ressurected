@@ -284,7 +284,8 @@ fn the_story_can_be_played_to_its_end() {
         campaign.jump(wanderer).unwrap();
         let ship = campaign.flight.ships.iter().find(|(_, ship)| ship.cargo[LARGE_JUMPER] > 0);
         let id = *ship.unwrap().0;
-        let stay = campaign.board(id).unwrap();
+        let mut stay = campaign.board(id).unwrap();
+        campaign.read_news(&mut stay);
         assert!(stay.world == "SHIP10" && stay.robots.all() == 0);
         let taken = Deeds { taken: vec![(LARGE_JUMPER, 1)], ..deeds(&campaign, &stay) };
         campaign.leave(&stay, &taken);
@@ -370,7 +371,8 @@ fn long_games_stay_valid() {
             }
             let ships: Vec<_> = campaign.flight.ships.keys().copied().collect();
             for id in ships {
-                let stay = campaign.board(id).unwrap();
+                let mut stay = campaign.board(id).unwrap();
+                campaign.read_news(&mut stay);
                 let deeds = deeds(&campaign, &stay);
                 campaign.leave(&stay, &deeds);
             }
@@ -446,21 +448,54 @@ fn the_first_transport_calls_and_begins_the_story() {
     campaign.meet_target();
     assert_eq!(campaign.contact.clone().unwrap().text, "Welcome!");
 
-    let stay = campaign.board(transport).unwrap();
+    let mut stay = campaign.board(transport).unwrap();
     assert!(stay.news.contains("LOOKING FOR JUMPER"), "{}", stay.news);
+    assert_ne!(campaign.map.systems[0].event, 0, "nobody has read it");
+    campaign.read_news(&mut stay);
     assert_eq!(campaign.map.systems[0].event, 0, "it is told once");
 }
 
 #[test]
-fn a_call_does_not_change_the_order_of_planets() {
+fn a_ship_and_a_planet_are_chosen_apart() {
     let mut campaign = start(3);
     campaign.choose_planet(true);
-    let first = campaign.flight.player.target;
+    let first = campaign.flight.player.planet;
     let id = *campaign.flight.ships.keys().next().unwrap();
-    campaign.flight.player.target = Some(Target::Ship(id));
+    campaign.choose_ship(id);
+    assert_eq!(campaign.flight.player.planet, first);
     campaign.choose_planet(true);
-    assert!(matches!(campaign.flight.player.target, Some(Target::Body(_))));
-    assert_ne!(campaign.flight.player.target, first);
+    assert_eq!(campaign.flight.player.target, Some(Target::Ship(id)));
+    let second = campaign.flight.player.planet;
+    assert!(second.is_some() && second != first);
+    assert!(campaign.flight.start_autopilot());
+    assert_eq!(campaign.flight.player.course, second.map(Target::Body));
+}
+
+#[test]
+fn who_comes_near_is_looked_at() {
+    let mut campaign = start(3);
+    let ship = campaign.flight.ships.values().next().unwrap().clone();
+    campaign.flight.ships.clear();
+    let place = campaign.flight.player.position;
+    let add = |campaign: &mut Campaign, id, class, away| {
+        let mut ship = ship.clone();
+        (ship.class, ship.position) = (class, crate::vector::add(place, [away, 0.0, 0.0]));
+        campaign.flight.ships.insert(id, ship);
+    };
+    add(&mut campaign, 1, 0, 1e6);
+    add(&mut campaign, 2, crate::class::STEALTHY, 2000.0);
+    assert!(!campaign.look_around());
+    assert_eq!(campaign.flight.player.target, None);
+    add(&mut campaign, 3, 0, 2000.0);
+    assert!(campaign.look_around());
+    assert_eq!(campaign.flight.player.target, Some(Target::Ship(3)));
+    assert!(!campaign.look_around(), "only once");
+    campaign.flight.ships.remove(&3);
+    campaign.flight.player.items[23] = 1;
+    assert!(!campaign.look_around(), "the other one is still there");
+    campaign.flight.player.items[23] = 0;
+    assert!(!campaign.look_around());
+    assert_eq!(campaign.flight.player.target, None);
 }
 
 #[test]
@@ -519,7 +554,28 @@ fn the_story_begins_without_the_caller_too() {
     let id = *ships.next().unwrap().0;
     let stay = campaign.board(id).unwrap();
     assert!(stay.news.contains("LOOKING FOR JUMPER"), "{}", stay.news);
-    assert_eq!(campaign.story.step, 1);
+    let nothing = deeds(&campaign, &stay);
+    campaign.leave(&stay, &nothing);
+    assert_eq!((campaign.story.step, campaign.notes.len()), (0, 0), "it was not read");
+    let mut again = campaign.board(id).unwrap();
+    assert_eq!(again.news, stay.news);
+    campaign.read_news(&mut again);
+    campaign.read_news(&mut again);
+    assert_eq!((campaign.story.step, campaign.notes.len()), (1, 1), "it counts once");
+}
+
+#[test]
+fn hegemount_does_not_move_when_nobody_reads_his_call() {
+    let mut campaign = start(5);
+    campaign.flight.player.items[LARGE_JUMPER] = 1;
+    campaign.story.step = 11;
+    let call = campaign.next_news();
+    let story = campaign.story.clone();
+    assert_eq!(campaign.next_news(), call);
+    assert_eq!(campaign.story.time_machine, story.time_machine);
+    assert_eq!((story.step, campaign.notes.len()), (11, 0));
+    assert_eq!(campaign.tell(), call);
+    assert_eq!((campaign.story.step, campaign.notes.len()), (12, 2));
 }
 
 #[test]

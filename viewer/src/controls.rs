@@ -33,6 +33,12 @@ pub enum Order {
     /// Pays what the other ship asks for.
     Send,
     GoInside,
+    /// The next note in the window, or the one before.
+    Note(bool),
+    /// Makes the ship the target that is nearest to the mouse in the window.
+    Mark,
+    /// The same on the radar, if there is one.
+    Pick,
     /// The mouse turns the ship again.
     Steer,
 }
@@ -41,8 +47,10 @@ pub enum Order {
 type Area = [usize; 4];
 type Button = (Area, &'static str, Order);
 
-/// Clicks in the window steer.
 const WINDOW: Area = [38, 61, 602, 299];
+const RADAR: Area = [240, 318, 398, 476];
+/// Beside the radar.
+const HATCHES: [Area; 2] = [[194, 324, 239, 377], [399, 324, 450, 377]];
 const GAUGE: Area = [1, 101, 37, 299];
 const BARS: i32 = 41;
 /// The speed at the top.
@@ -52,9 +60,9 @@ const BAR: usize = 4;
 const GAUGE_LEFT: usize = 23;
 const HINT_HEIGHT: usize = 13;
 
-const BUTTONS: [Button; 18] = [
+const BUTTONS: [Button; 19] = [
     ([3, 7, 147, 59], "LAUNCH DRONE VS MARKED TARGET", Order::Press(KeyCode::KeyI)),
-    ([152, 13, 180, 55], "RETURN DRONES", Order::Press(KeyCode::KeyO)),
+    ([152, 13, 180, 55], "RETURN THE MARKED DRONE", Order::Press(KeyCode::KeyO)),
     ([186, 9, 321, 58], "DAMAGE/REPAIR INDICATOR", Order::Show(Page::Damage)),
     ([327, 11, 466, 28], "ENERGY ON SHIELD", Order::Press(KeyCode::KeyS)),
     ([467, 11, 489, 28], "ENERGY ON SHIELD + GUN", Order::Press(KeyCode::KeyB)),
@@ -70,7 +78,8 @@ const BUTTONS: [Button; 18] = [
     ([122, 264, 143, 285], "MISSILE SWITCH: RM1004", Order::Missile(0)),
     ([148, 264, 169, 285], "MISSILE SWITCH: RM1606", Order::Missile(1)),
     ([174, 264, 195, 285], "DOCKING", Order::Press(KeyCode::KeyD)),
-    ([578, 264, 599, 285], "MESSAGES", Order::Press(KeyCode::KeyN)),
+    ([578, 264, 599, 274], "NOTEBOOK: THE ONE BEFORE", Order::Note(false)),
+    ([578, 275, 599, 285], "NOTEBOOK: THE NEXT ONE", Order::Note(true)),
 ];
 
 /// The menu, in the order of its pictures.
@@ -154,7 +163,7 @@ const FRAMES: usize = 18;
 pub struct Signs {
     pub looks_back: bool,
     pub may_dock: bool,
-    pub has_messages: bool,
+    pub shows_note: bool,
 }
 
 pub struct Controls {
@@ -205,7 +214,31 @@ pub fn order(at: [usize; 2], pages: [Page; 2]) -> Option<Order> {
         return Some(Order::Speed(i32::try_from(bar).unwrap_or(BARS).min(BARS)));
     }
     let button = buttons(pages).find(|&(area, ..)| holds(area, at));
-    button.map(|(.., order)| order).or_else(|| holds(WINDOW, at).then_some(Order::Steer))
+    let place = || match at {
+        at if holds(WINDOW, at) => Some(Order::Mark),
+        at if holds(RADAR, at) => Some(Order::Pick),
+        at if HATCHES.iter().any(|&hatch| holds(hatch, at)) => Some(Order::Steer),
+        _ => None,
+    };
+    button.map(|(.., order)| order).or_else(place)
+}
+
+/// How the mouse looks: an arrow, or two to one side where a click leads there
+/// (`4051d0`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Shape {
+    #[default]
+    Arrow,
+    To(Way),
+}
+
+pub fn shape(at: [usize; 2], pages: [Page; 2]) -> Shape {
+    match order(at, pages) {
+        Some(Order::Turn(false)) => Shape::To(Way::Left),
+        Some(Order::Turn(true)) => Shape::To(Way::Right),
+        Some(Order::Map(MapOrder::Turn(way))) => Shape::To(way),
+        _ => Shape::Arrow,
+    }
 }
 
 /// The speed for a height on the gauge.
@@ -229,7 +262,7 @@ fn lights(flight: &Flight, signs: Signs) -> [bool; ICONS.len()] {
         player.missile == 1,
         signs.may_dock,
         is_hot,
-        signs.has_messages,
+        signs.shows_note,
     ]
 }
 
@@ -295,15 +328,19 @@ impl Controls {
 }
 
 /// Says what is below the mouse, on a dark ground as it covers other texts.
-pub fn hint(frame: &mut Frame, font: &Font, at: [usize; 2], pages: [Page; 2]) {
+/// `ship` is the one that a click would mark.
+pub fn hint(frame: &mut Frame, font: &Font, at: [usize; 2], pages: [Page; 2], ship: Option<&str>) {
     let button = buttons(pages).find(|&(area, ..)| holds(area, at));
     let (top, words) = match button {
         // What it is stands there already.
         Some((_, "", _)) => return,
         Some((area, words, _)) => (area[1], words),
         None if holds(GAUGE, at) => (at[1], "THE SPEED OF PARKAN"),
-        None if holds(WINDOW, at) => (at[1], "CLICK TO STEER"),
-        None => return,
+        None if HATCHES.iter().any(|&hatch| holds(hatch, at)) => (at[1], "CLICK TO STEER"),
+        None => match ship {
+            Some(ship) => (at[1], ship),
+            None => return,
+        },
     };
     // Below the panel, but above everything else.
     let y = if at[1] < WINDOW[1] { WINDOW[1] + 2 } else { top - HINT_HEIGHT };
@@ -323,10 +360,11 @@ mod tests {
     fn places_have_orders() {
         let menus = [Page::Menu; 2];
         assert_eq!(order([330, 15], menus), Some(Order::Press(KeyCode::KeyS)));
-        assert_eq!(order([320, 180], menus), Some(Order::Steer));
+        assert_eq!(order([320, 180], menus), Some(Order::Mark));
         // The icons lie in the window, but are above it.
         assert_eq!(order([80, 270], menus), Some(Order::Press(KeyCode::KeyA)));
-        assert_eq!(order([320, 400], menus), None, "the radar");
+        assert_eq!(order([320, 400], menus), Some(Order::Pick), "the radar");
+        assert_eq!(order([210, 350], menus), Some(Order::Steer));
         let pages = [Page::Menu, Page::Hold];
         assert_eq!(order([90, 440], pages), Some(Order::GoInside));
         assert_eq!(order([540, 440], pages), Some(Order::Send));
@@ -340,6 +378,11 @@ mod tests {
         assert_eq!(order([100, 390], pages), Some(Order::Map(MapOrder::Pick)));
         assert_eq!(order([20, 390], pages), Some(Order::Map(MapOrder::Turn(Way::Left))));
         assert_eq!(order([540, 440], pages), Some(Order::Map(MapOrder::Jump)));
+        let pages = [Page::Map, Page::Planet];
+        assert_eq!(shape([500, 380], pages), Shape::To(Way::Left));
+        assert_eq!(shape([580, 380], pages), Shape::To(Way::Right));
+        assert_eq!(shape([100, 330], pages), Shape::To(Way::Up));
+        assert_eq!(shape([100, 390], pages), Shape::Arrow);
     }
 
     #[test]

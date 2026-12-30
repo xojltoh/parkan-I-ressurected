@@ -379,11 +379,7 @@ impl Campaign {
         let bodies = &self.flight.bodies;
         let is_planet =
             |&i: &usize| matches!(bodies[i].kind, BodyKind::Planet(_) | BodyKind::Satellite(_));
-        let current = match self.flight.player.target {
-            Some(crate::flight::Target::Body(body)) => body,
-            // A ship that called has taken its place.
-            _ => self.flight.player.planet.unwrap_or(0),
-        };
+        let current = self.flight.player.planet.unwrap_or(0);
         let step = if is_forward { 1 } else { bodies.len() - 1 };
         let next = (1..=bodies.len()).map(|i| (current + i * step) % bodies.len()).find(is_planet);
         if let Some(next) = next {
@@ -391,13 +387,35 @@ impl Campaign {
         }
     }
 
-    /// Makes a planet or moon of this system the target.
+    /// Whoever comes near is looked at if no other ship is (`431923`), and
+    /// nobody if none is near (`410a2d`). Returns whether somebody came.
+    pub fn look_around(&mut self) -> bool {
+        let mut near: Vec<_> = self.flight.ships.iter().collect();
+        near.retain(|(_, ship)| self.flight.detects(ship));
+        if near.is_empty() {
+            self.flight.player.target = None;
+        }
+        // Drones of the player are no news.
+        let other = near.into_iter().find(|(_, ship)| ship.role != Role::Drone);
+        let newcomer = other.map(|(&id, _)| id).filter(|_| self.flight.player.target.is_none());
+        if let Some(id) = newcomer {
+            self.choose_ship(id);
+        }
+        newcomer.is_some()
+    }
+
+    /// Makes a ship the target, and asks what it wants.
+    pub fn choose_ship(&mut self, id: crate::flight::ShipId) {
+        self.flight.player.target = Some(crate::flight::Target::Ship(id));
+        self.meet_target();
+    }
+
+    /// Marks a planet or moon of this system, whatever ship is the target.
     pub fn head_for(&mut self, body: usize) {
         let player = &mut self.flight.player;
         player.planet = Some(body);
-        player.target = Some(crate::flight::Target::Body(body));
         if player.autopilot {
-            player.course = player.target;
+            player.course = Some(crate::flight::Target::Body(body));
         }
     }
 

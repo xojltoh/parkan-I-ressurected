@@ -55,9 +55,6 @@ pub struct Bearings {
     arrows: Vec<Sprite>,
     aim: Sprite,
     strips: [Strip; 3],
-    /// The last ship and the last planet that were chosen, in this system.
-    marked: [Option<Target>; 2],
-    system: Option<usize>,
 }
 
 impl Bearings {
@@ -72,23 +69,14 @@ impl Bearings {
                 .collect::<Result<_>>()?,
             aim: picture("PICT3A")?,
             strips: LOOKS.map(|look| [[look.colors[0]; MARKS]; 2]),
-            marked: [None; 2],
-            system: None,
         })
     }
 
     /// Looks where everything is, once in each tick. What was lit fades.
     pub fn follow(&mut self, flight: &Flight) {
-        if self.system != Some(flight.system) {
-            (self.system, self.marked) = (Some(flight.system), [None; 2]);
-        }
-        match flight.player.target {
-            Some(target @ Target::Ship(_)) => self.marked[0] = Some(target),
-            Some(target @ Target::Body(_)) => self.marked[1] = Some(target),
-            _ => {}
-        }
+        let marked = [flight.player.target, flight.player.planet.map(Target::Body)];
         let star = flight.bodies.iter().find(|body| body.kind == BodyKind::Star);
-        let [ship, planet] = self.marked.map(|target| target.and_then(|t| flight.place(t)));
+        let [ship, planet] = marked.map(|target| target.and_then(|t| flight.place(t)));
         let places = [ship, star.map(|star| star.position), planet];
         for ((strip, look), place) in self.strips.iter_mut().zip(&LOOKS).zip(places) {
             let [dark, bright] = look.colors;

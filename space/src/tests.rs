@@ -132,7 +132,7 @@ fn neutral_ships_become_enemies_when_shot() {
 
 #[test]
 fn missiles_follow_their_target() {
-    let (mut map, mut flight) = duel(2, Role::Guard, 1500.0);
+    let (mut map, mut flight) = duel(5, Role::Guard, 1500.0);
     let id = *flight.ships.keys().next().unwrap();
     flight.choose_target(Choice::Ahead);
     assert_eq!(flight.player.target, Some(Target::Ship(id)));
@@ -185,7 +185,16 @@ fn drones_fight_and_come_back() {
     assert_eq!(flight.player.drones(), 1);
     flight.launch_drone();
     assert_eq!(flight.player.drones(), 0);
+    // Only the one that is looked at comes back, if one is.
+    flight.player.items[2] = 1;
+    flight.launch_drone();
+    let drones: Vec<_> =
+        flight.ships.iter().filter(|(_, s)| s.role == Role::Drone).map(|(&id, _)| id).collect();
+    flight.player.target = Some(Target::Ship(drones[0]));
     flight.recall_drones();
+    let returns = |id| flight.ships[&id].maneuver == Maneuver::Return;
+    assert!(returns(drones[0]) && !returns(drones[1]));
+    flight.ships.remove(&drones[1]);
     let events = run(&mut map, &mut flight, Controls::default(), 400);
     assert!(events.contains(&Event::DroneBack));
     assert_eq!(flight.player.drones(), 1);
@@ -391,4 +400,25 @@ fn ships_that_are_attacked_shoot_back() {
         }
     }
     panic!("the pirate has all of its hull");
+}
+
+#[test]
+fn the_boost_is_faster_and_leaves_the_ship_at_full_speed() {
+    let (mut map, mut flight) = start(3);
+    flight.ships.clear();
+    // Away from everything one could fly into.
+    flight.player.position = [1e6; 3];
+    flight.player.target = None;
+    let boost = Controls { boost: true, ..Controls::default() };
+    let (cruise, fastest) = (flight.player.cruise(), flight.player.fastest());
+    run(&mut map, &mut flight, boost, 30);
+    let speed = flight.player.speed;
+    assert!(speed > cruise && speed >= fastest - 1, "{speed} of {fastest}");
+    run(&mut map, &mut flight, Controls::default(), 60);
+    assert_eq!(flight.player.speed, cruise, "as fast as without");
+    run(&mut map, &mut flight, boost, 1100);
+    assert_eq!(flight.player.speed, cruise, "nothing is left of the boost");
+    run(&mut map, &mut flight, Controls::default(), 300);
+    run(&mut map, &mut flight, boost, 30);
+    assert!(flight.player.speed > cruise, "it has rested");
 }

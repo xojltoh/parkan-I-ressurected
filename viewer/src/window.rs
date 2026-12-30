@@ -1,5 +1,6 @@
 //! The interactive window.
 
+use crate::controls::Shape;
 use crate::game::{GUNS, Noise, Tone, WEAPONS};
 use crate::hud::{Hud, SCREEN, fill};
 use crate::library::find_file;
@@ -72,7 +73,7 @@ struct App {
     pointer: [usize; 2],
     /// Whether the mouse is over the picture, which has a pointer of its own.
     is_pointer_seen: bool,
-    cursor: Cursor,
+    cursors: Cursors,
     /// The space game, unless only a level is played.
     voyage: Option<Voyage>,
     hud: Hud,
@@ -118,7 +119,7 @@ pub fn run(folder: &Path, level: Option<&str>) -> Result<()> {
         menu: Menu::open(folder)?,
         pointer: [0, 0],
         is_pointer_seen: false,
-        cursor: read_cursor(folder)?,
+        cursors: Cursors::open(folder)?,
         voyage,
         speaker,
         paused: false,
@@ -148,11 +149,33 @@ fn grab(window: &Window, grab: bool) {
     };
 }
 
-fn read_cursor(game: &Path) -> Result<Cursor> {
-    let name = "CURSOR.CUR";
-    let path = find_file(game, name)?.with_context(|| format!("no {name}"))?;
-    let data = fs::read(&path).with_context(|| path.display().to_string())?;
-    Cursor::parse(&data).with_context(|| path.display().to_string())
+struct Cursors {
+    arrow: Cursor,
+    /// To the left, right, up and down.
+    ways: [Cursor; 4],
+}
+
+impl Cursors {
+    fn open(game: &Path) -> Result<Self> {
+        let read = |name: &str| {
+            let path = find_file(game, name)?.with_context(|| format!("no {name}"))?;
+            fs::read(&path).with_context(|| path.display().to_string())
+        };
+        let arrow = Cursor::parse(&read("CURSOR.CUR")?).context("CURSOR.CUR")?;
+        let program = read("PARKAN.EXE")?;
+        let way = |number| {
+            Cursor::from_program(&program, number)
+                .with_context(|| format!("cursor {number} of PARKAN.EXE"))
+        };
+        Ok(Self { arrow, ways: [way(107)?, way(108)?, way(109)?, way(110)?] })
+    }
+
+    fn get(&self, shape: Shape) -> &Cursor {
+        match shape {
+            Shape::Arrow => &self.arrow,
+            Shape::To(way) => &self.ways[way as usize],
+        }
+    }
 }
 
 impl App {
@@ -331,7 +354,9 @@ impl App {
         if self.holds_mouse || !self.is_pointer_seen {
             return;
         }
-        let Cursor { tip, width, pixels } = &self.cursor;
+        let voyage = self.voyage.as_ref().filter(|_| !self.paused);
+        let shape = voyage.map_or(Shape::Arrow, Voyage::shape);
+        let Cursor { tip, width, pixels } = self.cursors.get(shape);
         for (i, pixel) in pixels.iter().enumerate() {
             let at = [i % width, i / width];
             let at: [usize; 2] =

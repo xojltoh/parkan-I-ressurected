@@ -39,7 +39,7 @@ star and has the button for the jump.
 | In space | | | |
 |---|---|---|---|
 | Mouse, number pad | turn | Page Up, Home | roll |
-| + -, X | speed, boost | Space, left button | fire |
+| + -, X held | speed, boost | Space, left button | fire |
 | Enter, W | missile, other kind | Shift | mine |
 | Left, Right, Ctrl, V | other target, ship ahead, planet | A | autopilot |
 | D | dock at a ship | C | pay what a ship asks |

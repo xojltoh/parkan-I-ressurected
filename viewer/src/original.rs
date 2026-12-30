@@ -299,7 +299,7 @@ fn space_is_seen() -> Result<()> {
             campaign.flight = flight.clone();
             let chart = crate::starchart::Chart::new(&campaign);
             cockpit.draw(&mut frame, &campaign, &displays, Some(&speaker), (&chart, &stars));
-            cockpit.say(&mut frame, &[name]);
+            cockpit.say(&mut frame, &[(name, 0x00ff_ffff)]);
             if flight.player.is_dead() {
                 cockpit.dead(&mut frame);
             }
@@ -319,7 +319,7 @@ fn space_is_seen() -> Result<()> {
         let way = unit(aside);
         flight.player.position = add(body.position, scale(way, body.radius * 5.0));
         flight.player.frame = Axes::default().facing(scale(way, -1.0));
-        flight.player.target = Some(Target::Body(i));
+        flight.player.planet = Some(i);
         assert!(
             look(&format!("body{i}"), &sky, &flight, ([Page::Planet; 2], 20))? > 20_000,
             "{:?}",
@@ -448,7 +448,6 @@ fn use_computer(voyage: &mut Voyage, session: &mut Session, place: &str) -> Resu
 
 /// Flies straight at a planet or moon from nearby.
 fn land(voyage: &mut Voyage, session: &mut Session, body: usize) -> Result<()> {
-    use parkan_space::flight::Target;
     use parkan_space::vector::{add, scale, unit};
 
     let flight = &mut voyage.state.campaign.flight;
@@ -459,7 +458,7 @@ fn land(voyage: &mut Voyage, session: &mut Session, body: usize) -> Result<()> {
     player.position = add(there.position, scale(up, there.radius * 1.3));
     player.frame = player.frame.facing(scale(up, -1.0));
     (player.speed, player.throttle) = (2, 2);
-    player.target = Some(Target::Body(body));
+    player.planet = Some(body);
     for _ in 0..600 {
         voyage.advance(session, &HashSet::new(), 0.16)?;
         if !voyage.is_in_space() {
@@ -992,9 +991,11 @@ fn the_mouse_jumps_to_a_star() -> Result<()> {
         voyage.draw_space(&mut frame);
         picture(name, &frame)
     };
+    // Whoever is near would be shown instead.
+    voyage.state.campaign.flight.ships.clear();
     voyage.press(&mut session, KeyCode::F3)?;
     wait(&mut voyage, &mut session, "map-planets")?;
-    ensure!(voyage.displays.pages() == [Page::Map, Page::Planet]);
+    ensure!(voyage.displays.pages() == [Page::Map, Page::Planet], "{:?}", voyage.displays.pages());
     let click = |voyage: &mut Voyage, session: &mut Session, at| {
         voyage.point(at);
         voyage.click(session)
@@ -1395,12 +1396,19 @@ fn rooms_are_dangerous_and_walls_heal() -> Result<()> {
     Ok(())
 }
 
+fn click(voyage: &mut Voyage, session: &mut Session, at: [usize; 2]) -> Result<()> {
+    voyage.point(at);
+    voyage.click(session)
+}
+
 /// Everything in the cockpit can be clicked, and the way inside leads back.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn the_cockpit_is_clicked() -> Result<()> {
+    use crate::controls::Shape;
     use crate::display::Side;
     use crate::pages::Page;
+    use crate::starchart::Way;
 
     let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
     let mut session = Session::open(&game, "LAB1")?;
@@ -1415,23 +1423,32 @@ fn the_cockpit_is_clicked() -> Result<()> {
         voyage.draw_space(&mut frame);
         picture(&format!("cockpit-{i}"), &frame)?;
     }
-    let mut click = |voyage: &mut Voyage, at| -> Result<()> {
-        voyage.point(at);
-        voyage.click(&mut session)
-    };
-    click(&mut voyage, [600, 15])?;
+    click(&mut voyage, &mut session, [600, 15])?;
     ensure!(voyage.state.campaign.flight.player.shares.0 == [0, 1, 0, 0], "no energy for the gun");
-    click(&mut voyage, [150, 270])?;
+    click(&mut voyage, &mut session, [150, 270])?;
     ensure!(voyage.state.campaign.flight.player.missile == 1);
-    click(&mut voyage, [20, 295])?;
+    click(&mut voyage, &mut session, [20, 295])?;
     ensure!(voyage.state.campaign.flight.player.throttle == 0);
-    click(&mut voyage, [88, 350])?;
+    click(&mut voyage, &mut session, [88, 350])?;
     ensure!(voyage.displays.page(Side::Left) == Page::Hold);
     voyage.click_right();
     ensure!(voyage.displays.page(Side::Left) == Page::Menu, "no way back to the menu");
-    click(&mut voyage, [150, 350])?;
+    click(&mut voyage, &mut session, [150, 350])?;
     ensure!(voyage.displays.pages() == [Page::Map, Page::Planet], "no star map");
+    for (at, way) in [([500, 390], Way::Left), ([580, 390], Way::Right)] {
+        let before = voyage.state.campaign.flight.player.planet;
+        click(&mut voyage, &mut session, at)?;
+        ensure!(voyage.shape() == Shape::To(way));
+        ensure!(voyage.state.campaign.flight.player.planet != before, "the same planet");
+    }
+    for _ in 0..25 {
+        voyage.advance(&mut session, &HashSet::new(), 0.04)?;
+    }
+    voyage.draw_space(&mut frame);
+    picture("cockpit-planet", &frame)?;
+    voyage.point([88, 350]);
     voyage.click_right();
+    ensure!(voyage.displays.page(Side::Left) == Page::Menu);
 
     let before = voyage.state.campaign.flight.player.clone();
     voyage.point([90, 440]);
@@ -1450,10 +1467,78 @@ fn the_cockpit_is_clicked() -> Result<()> {
     ensure!(voyage.is_in_space(), "no way back");
     ensure!(voyage.state.campaign.flight.player.items == before.items);
     voyage.films.stop();
-    voyage.point([320, 180]);
-    voyage.click(&mut session)?;
+    for key in [KeyCode::KeyX, KeyCode::Digit8] {
+        voyage.state.campaign.flight.player.speed = 0;
+        voyage.press(&mut session, key)?;
+        for _ in 0..30 {
+            voyage.advance(&mut session, &HashSet::from([key]), 0.04)?;
+        }
+        let player = &voyage.state.campaign.flight.player;
+        ensure!(player.speed > player.cruise(), "{key:?} is no boost: {}", player.speed);
+    }
+    click(&mut voyage, &mut session, [210, 350])?;
     ensure!(!voyage.is_pointing(), "the mouse does not steer again");
     Ok(())
+}
+
+/// Who comes near is seen on both displays; others are chosen with the mouse or
+/// the arrows without moving them, and when all are gone, menus come back.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn displays_follow_the_ships_nearby() -> Result<()> {
+    use crate::pages::Page;
+    use parkan_space::flight::{Role, Target};
+    use parkan_space::vector::{add, scale};
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let mut frame = Frame::new(960, 720);
+    let mut wait = |voyage: &mut Voyage, session: &mut Session, name: &str| -> Result<()> {
+        for _ in 0..30 {
+            voyage.advance(session, &HashSet::new(), 0.04)?;
+        }
+        voyage.draw_space(&mut frame);
+        picture(&format!("near-{name}"), &frame)
+    };
+    let campaign = &mut voyage.state.campaign;
+    campaign.map.systems[campaign.flight.system].event = 0;
+    let flight = &mut campaign.flight;
+    let (frame_of_player, start) = (flight.player.frame, flight.player.position);
+    let mut ship = flight.ships.values().next().context("no ships")?.clone();
+    ship.role = Role::Transport;
+    (ship.speed, ship.damage) = (0, 0);
+    flight.ships.clear();
+    for (id, aside) in [(1, -400.0), (2, 400.0)] {
+        let way = add(scale(frame_of_player.ahead, 1500.0), scale(frame_of_player.right, aside));
+        ship.position = add(start, way);
+        ship.clan = id;
+        flight.ships.insert(id.into(), ship.clone());
+    }
+    let target = |voyage: &Voyage| voyage.state.campaign.flight.player.target;
+    wait(&mut voyage, &mut session, "call")?;
+    ensure!(target(&voyage) == Some(Target::Ship(1)), "nobody is looked at");
+    let pages = voyage.displays.pages();
+    ensure!(pages[0] == Page::Connection && pages[1] != Page::Menu, "{pages:?}");
+    voyage.click_right();
+    click(&mut voyage, &mut session, [500, 200])?;
+    ensure!(target(&voyage) == Some(Target::Ship(2)), "the click does not mark");
+    wait(&mut voyage, &mut session, "other")?;
+    ensure!(voyage.displays.page(crate::display::Side::Left) == Page::Connection);
+    voyage.press(&mut session, KeyCode::ArrowRight)?;
+    ensure!(target(&voyage) == Some(Target::Ship(1)), "the arrow does not");
+    // The other one, on the radar.
+    click(&mut voyage, &mut session, [330, 376])?;
+    ensure!(target(&voyage) == Some(Target::Ship(2)), "nor does the radar");
+    voyage.state.campaign.flight.ships.clear();
+    wait(&mut voyage, &mut session, "silent")?;
+    ensure!(target(&voyage).is_none());
+    wait(&mut voyage, &mut session, "nobody")?;
+    let pages = voyage.displays.pages();
+    ensure!(!pages.contains(&Page::Connection) && !pages.contains(&Page::Tracking), "{pages:?}");
+    voyage.state.campaign.notes = vec!["A NOTE".to_owned(), "ANOTHER ONE".to_owned()];
+    click(&mut voyage, &mut session, [588, 268])?;
+    wait(&mut voyage, &mut session, "note")
 }
 
 /// The first ship of the story mostly holds out against the pirates until they

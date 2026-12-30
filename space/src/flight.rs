@@ -373,14 +373,6 @@ impl Flight {
         (!others.is_empty()).then(|| others[self.random.below(others.len())])
     }
 
-    /// The planet or moon that the player chose last.
-    pub fn shown_body(&self) -> Option<usize> {
-        match self.player.target {
-            Some(Target::Body(body)) => Some(body),
-            _ => self.player.planet,
-        }
-    }
-
     pub fn place(&self, target: Target) -> Option<Vector> {
         match target {
             Target::Player => Some(self.player.position),
@@ -853,9 +845,15 @@ impl Flight {
         self.add_ship(ship);
     }
 
-    /// Calls all drones back.
+    /// Calls the drone back that is the target (`403867`), or all of them.
     pub fn recall_drones(&mut self) {
-        for ship in self.ships.values_mut().filter(|ship| ship.role == Role::Drone) {
+        let is_drone = |ship: &Ship| ship.role == Role::Drone;
+        let marked = match self.player.target {
+            Some(Target::Ship(id)) if self.ships.get(&id).is_some_and(is_drone) => Some(id),
+            _ => None,
+        };
+        let drones = self.ships.iter_mut().filter(|(_, ship)| is_drone(ship));
+        for (_, ship) in drones.filter(|&(&id, _)| marked.is_none_or(|marked| marked == id)) {
             ship.maneuver = Maneuver::Return;
             ship.attacking = false;
             ship.target = Some(Target::Player);

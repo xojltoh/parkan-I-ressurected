@@ -2,7 +2,7 @@
 //! the galaxy.
 
 use crate::campaign::{BACK_IN_TIME, Campaign, LARGE_JUMPER, SMALL_JUMPER};
-use crate::flight::{EMBRYO, ITEMS};
+use crate::flight::{EMBRYO, ITEMS, PIRATES};
 use crate::names;
 use parkan_formats::starmap::{StarMap, System};
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ const WANDERER_CLASS: u8 = 10;
 const GUARDS: u8 = 6;
 const NO_ACCESS: &str = "INFORMATION ACCESS DENIED!";
 /// Clans at home in each sector.
-const LOCALS: [usize; 6] = [3, 1, 0, 5, 4, 2];
+const LOCALS: [u8; 6] = [3, 1, 0, 5, 4, 2];
 
 const GUIDE: [&str; 21] = [
     "MARKED ENEMY SHIP CAN BE ATTACKED BY MISSILE (ENTER) OR DRONE (INS).",
@@ -75,6 +75,12 @@ pub struct Story {
     /// Whether the player went there.
     pub beyond: bool,
     pub finished: bool,
+}
+
+/// The clan at home around a star.
+pub(crate) fn local(map: &StarMap, system: usize) -> u8 {
+    let sector = map.systems.get(system).map(|system| usize::from(system.sector));
+    sector.and_then(|sector| LOCALS.get(sector)).copied().unwrap_or(PIRATES)
 }
 
 impl Story {
@@ -177,18 +183,35 @@ impl Campaign {
 
     /// The next part of the story, which costs nothing here.
     pub fn tell(&mut self) -> String {
+        let text = self.next_news();
+        self.learn(&text);
+        text
+    }
+
+    /// The player knows the next part of the story now.
+    pub(crate) fn learn(&mut self, text: &str) {
         self.informed[self.flight.system] = self.flight.time + SILENCE;
+        if text == NO_ACCESS {
+            return;
+        }
+        if self.story.step == HEGEMOUNT
+            && let Some(machine) = self.story.time_machine
+        {
+            let (number, place) = self.address(machine);
+            self.note(format!("THE TIME MACHINE: PLANET {number}, {place}."));
+        }
+        self.story.step += 1;
+        self.note(text.to_owned());
+    }
+
+    /// Prepares the next part of the story. As long as nobody learned it, it
+    /// stays the same.
+    pub(crate) fn next_news(&mut self) -> String {
         let step = self.story.step;
         if step == FIRST_HIDDEN && self.flight.player.items[LARGE_JUMPER] == 0 {
             return NO_ACCESS.to_owned();
         }
-        let text = self.step(step);
-        let text = text.unwrap_or_else(|| NO_ACCESS.to_owned());
-        if text != NO_ACCESS {
-            self.story.step += 1;
-            self.note(text.clone());
-        }
-        text
+        self.step(step).unwrap_or_else(|| NO_ACCESS.to_owned())
     }
 
     fn step(&mut self, step: u32) -> Option<String> {
@@ -207,8 +230,8 @@ impl Campaign {
         let systems = if step < FIRST_HIDDEN { self.open() } else { self.hidden() };
         let planet = self.hide(item, systems)?;
         let (number, system) = self.address(planet);
-        let sector = usize::from(self.map.systems[self.map.planets[planet].system].sector);
-        let clan = names::CLAN_NAMES[LOCALS.get(sector).copied().unwrap_or(2)];
+        let clan = local(&self.map, self.map.planets[planet].system);
+        let clan = names::CLAN_NAMES[usize::from(clan)];
         Some(match item {
             SMALL_JUMPER => {
                 format!(
@@ -293,6 +316,9 @@ impl Campaign {
     }
 
     fn find_hegemount(&mut self) -> Option<String> {
+        if let Some(system) = self.story.vanished.filter(|_| self.story.time_machine.is_some()) {
+            return Some(self.call_of_hegemount(system));
+        }
         let special = self.map.systems.iter().position(|system| system.special == 1);
         // One without the planet of the time machine gets one.
         let system = special
@@ -317,13 +343,15 @@ impl Campaign {
         self.story.vanished = Some(system);
         self.story.time_machine = Some(machine);
         self.story.deadline = self.flight.time.saturating_sub(DAY).max(BACK_IN_TIME + 1);
-        let (number, place) = self.address(machine);
-        self.note(format!("THE TIME MACHINE: PLANET {number}, {place}."));
-        Some(format!(
+        Some(self.call_of_hegemount(system))
+    }
+
+    fn call_of_hegemount(&self, system: usize) -> String {
+        format!(
             "TO ALL ASTRON: 100000 TO WHOM DESTROY PARKAN AND BRING ME THE SHIELD PENETRATOR! I'LL WAIT UNTIL DAY {}, IN {}. HEGEMOUNT.",
             self.story.deadline / DAY,
             names::system(&self.map, system)
-        ))
+        )
     }
 
     fn find_teleport(&mut self) -> Option<String> {
