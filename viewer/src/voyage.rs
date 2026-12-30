@@ -10,6 +10,7 @@ use crate::face::Speaker;
 use crate::film::Projector;
 use crate::game::Tone;
 use crate::hud::{GREEN, WHITE, YELLOW, centered, font, text};
+use crate::keys::{self, Keys};
 use crate::library::{find_file, is_russian, open_archive};
 use crate::pages::{self, Displays};
 use crate::render::Frame;
@@ -27,7 +28,7 @@ use parkan_formats::starmap::StarMap;
 use parkan_space::campaign::Campaign;
 use parkan_space::flight::{EMBRYO, Event, FUEL, ITEMS, Ship, ShipId, Target, damage};
 use parkan_space::names;
-use parkan_space::player::{Choice, Controls, Player, Shares};
+use parkan_space::player::{Choice, Controls, FAILING, Player, Shares, system};
 use parkan_space::vector::{Vector, distance};
 use parkan_space::visit::{Place, Stay};
 use serde::{Deserialize, Serialize};
@@ -69,30 +70,11 @@ pub const INTRODUCTION: [&str; 5] =
 const THE_END: &str = "THE SHIELD OF ARGUS IS DOWN. THE FLEET OF THE EMPIRE ENTERS THE LENTIS SYSTEM, \
     AND COLONEL HIDER IS ARRESTED. THE ROBOTS ARE FREE OF HEGEMOUNT. WELL DONE, PILOT OF PARKAN!";
 
+/// What follows the key in the message about a ship to dock at.
+const DOCK: &str = ": DOCK";
+
 /// The computer warns of systems in this state.
 const POOR: i32 = 4;
-
-pub const HELP: [&str; 19] = [
-    "MOUSE, 4 6 8 2: TURN     PAGE UP, HOME: ROLL",
-    "+ -: SPEED     HOLD X, *: BOOST     SPACE: FIRE",
-    "ENTER: MISSILE     W: OTHER MISSILE     SHIFT: MINE",
-    "I, O: DRONE OUT, BACK",
-    "LEFT, RIGHT, CTRL: TARGET SHIP     V: PLANET     A: AUTOPILOT",
-    "D, /: DOCK     TO LAND, FLY INTO A PLANET SLOWLY",
-    "C: PAY WHAT THE SHIP ASKS",
-    "N: NOTES     M: STAR MAP     BACKSPACE: LOOK BACK",
-    "RIGHT BUTTON: FREE THE MOUSE, CLICK SHIPS AND DISPLAYS     F10: ONLY SPACE",
-    "TAB: OTHER DISPLAY     F1 PILOT  F2 HOLD  F3 STARS  F4 PLANET",
-    "F5 DAMAGE  F6 TARGET  F7 MENU     F8, F9: SAVE, LOAD     K: MUSIC",
-    "ENERGY: 0 ALL  S SHIELD  G GUN  B BOTH  E ENGINE",
-    "F SHIELD+ENGINE  H GUN+RADAR  P RADAR+ENGINE  R RADAR",
-    "",
-    "ON FOOT: W A S D, MOUSE, SPACE, SHIFT",
-    "LEFT BUTTON: LASER     RIGHT BUTTON, 1 2 3: OTHER GUNS",
-    "E: COMPUTER     TO TAKE OFF, WALK INTO THE COCKPIT",
-    "",
-    "ESC: MENU",
-];
 
 /// The part of the game that is saved.
 #[derive(Clone, Deserialize, Serialize)]
@@ -202,6 +184,8 @@ pub struct Voyage {
     pub films: Projector,
     /// Whether the film of the player's death was shown.
     is_mourned: bool,
+    /// Which keys the player uses, to name them.
+    pub keys: Keys,
 }
 
 pub fn read_scenes(game: &Path) -> Result<Vec<Vec<scenario::Event>>> {
@@ -248,6 +232,7 @@ impl Voyage {
             sounds: Vec::new(),
             films: Projector::new(folder),
             is_mourned: false,
+            keys: Keys::default(),
         };
         voyage.enter_system()?;
         Ok(voyage)
@@ -305,6 +290,26 @@ impl Voyage {
             Tone::Fight
         } else {
             Tone::Space(campaign.map.systems[campaign.flight.system].sector)
+        }
+    }
+
+    /// Whether the player was told that there is a ship to dock at.
+    fn may_dock(&self) -> bool {
+        self.messages.iter().any(|(text, _)| text.ends_with(DOCK))
+    }
+
+    /// Tells why the gun is silent.
+    fn explain_gun(&mut self) {
+        let player = &self.state.campaign.flight.player;
+        let reason = if player.systems[system::GUN] <= FAILING {
+            "THE GUN IS BROKEN"
+        } else if player.energy()[1] == 0 {
+            "NO ENERGY FOR THE GUN"
+        } else {
+            return;
+        };
+        if self.messages.iter().all(|(text, _)| text != reason) {
+            self.say(reason);
         }
     }
 
@@ -384,6 +389,9 @@ impl Voyage {
         while self.clock >= TICK && self.is_in_space() {
             self.clock -= TICK;
             let controls = self.controls(held);
+            if controls.fire {
+                self.explain_gun();
+            }
             let before = self.state.campaign.flight.player.clone();
             self.state.campaign.advance(&controls);
             let said = remark(&before, &self.state.campaign.flight.player);
@@ -576,8 +584,11 @@ impl Voyage {
                 Event::Landed(body) => self.state.campaign.land(body),
                 Event::Docked(ship) => self.state.campaign.board(ship),
                 Event::MayDock(_) => {
-                    if self.messages.iter().all(|(text, _)| text != "D: DOCK") {
-                        self.say("D: DOCK");
+                    if !self.may_dock() {
+                        self.say(format!(
+                            "{}{DOCK}",
+                            self.keys.title(keys::Place::Space, KeyCode::KeyD)
+                        ));
                     }
                     None
                 }
@@ -928,7 +939,9 @@ impl Voyage {
         let (title, body) = match &self.page {
             None => {
                 if !self.is_in_space() && session.screen().is_some() {
-                    centered(frame, &self.small, 66, GREEN, "E: COMPUTER");
+                    let key = self.keys.title(keys::Place::Foot, KeyCode::KeyE);
+                    let line = format!("{key}: COMPUTER");
+                    centered(frame, &self.small, 66, GREEN, &line);
                 }
                 return;
             }

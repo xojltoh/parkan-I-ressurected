@@ -164,7 +164,8 @@ struct Crew {
     /// How many levels with secret places are left, as far as anybody knows.
     #[serde(default)]
     secrets: usize,
-    /// Whether the player may take everything.
+    /// Whether nobody minds when the player takes something: friends, and
+    /// planets of nobody (`416a10`).
     #[serde(default)]
     is_own: bool,
     /// Whether all is where the stores are.
@@ -407,7 +408,7 @@ impl Game {
             finds,
             can: (fuel / cans).max(1),
             secrets: extent.with_secrets,
-            is_own: stay.own,
+            is_own: stay.free,
             is_stored: stay.free,
             zones: extent.zones,
             levels: extent.levels,

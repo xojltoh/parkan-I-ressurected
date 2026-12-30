@@ -96,7 +96,12 @@ With a free mouse (right button), a click in the window marks the nearest ship,
 a click on the radar the ship there, and one on the hatches beside it gives the
 mouse back to the ship. The arrows at the right of the window turn the pages of
 the notebook, each shown for 300 ticks. The button R calls the marked drone back
-(`403867`); one is only sent to a marked ship that is 500 or more away. Different from the original: all come back if none is marked.
+(`403867`); one is only sent to a marked ship that is 500 or more away.
+Different from the original: all come back if none is marked.
+
+A second click on the marked ship shoots and steers again, which the original
+does not know. There, as here, no gun works without energy (`4113f0`), and the
+autopilot does not keep anybody from shooting.
 
 ## Boost (`403470`)
 
@@ -149,8 +154,9 @@ four to eight levels every planet has, and one for each shaft and shop.
 
 A robot attacks if the relation is below -5 minus a random number up to 14, each
 time it decides anew. Each thing taken from another clan costs 2, so robots of a
-clan that is neutral may attack from the third thing on. Each hit costs 1 and a
-tenth of its damage (`1000c25f`).
+clan that is neutral may attack from the third thing on. The jumper is a thing
+like any other. Friends do not mind, nor does anybody on planets of nobody
+(`416a10`). Each hit costs 1 and a tenth of its damage (`1000c25f`).
 
 Nobody comes to help who is hit, nor does it turn around.
 

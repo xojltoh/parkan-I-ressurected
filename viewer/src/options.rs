@@ -1,5 +1,6 @@
 //! What the player can set in the menu, kept beside the saved games.
 
+use crate::keys::Keys;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -52,6 +53,7 @@ pub struct Options {
     pub is_mouse_reversed: bool,
     pub whole_screen: bool,
     pub introduction: bool,
+    pub keys: Keys,
 }
 
 impl Default for Options {
@@ -66,6 +68,7 @@ impl Default for Options {
             is_mouse_reversed: false,
             whole_screen: false,
             introduction: true,
+            keys: Keys::default(),
         }
     }
 }
@@ -132,7 +135,7 @@ impl Options {
             Line::Introduction => {
                 either(self.introduction, "FILMS AT THE START: ON", "FILMS AT THE START: OFF")
             }
-            Line::Keys => "SHOW THE KEYS".to_owned(),
+            Line::Keys => "CHANGE THE KEYS".to_owned(),
         };
         LINES.map(title).to_vec()
     }
@@ -151,6 +154,7 @@ mod tests {
         for line in LINES {
             options.change(line);
         }
+        assert!(options.keys.bind(&crate::keys::ACTIONS[0], winit::keyboard::KeyCode::KeyJ));
         options.write(&folder)?;
         assert_eq!(Options::read(&folder)?, options);
         fs::write(folder.join(FILE), "{\"music\": 50}")?;

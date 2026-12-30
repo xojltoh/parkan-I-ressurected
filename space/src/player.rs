@@ -346,6 +346,7 @@ impl Flight {
         }
         if self.player.autopilot {
             self.follow_autopilot();
+            self.fight(controls);
             return;
         }
         let player = &mut self.player;
@@ -358,6 +359,12 @@ impl Flight {
         let goal = player.wanted_speed(controls);
         player.speed += (goal - player.speed).clamp(-1, 1);
         player.position = add(player.position, scale(player.frame.ahead, player.speed.into()));
+        self.fight(controls);
+    }
+
+    /// The autopilot does not keep anybody from shooting (`426590`).
+    fn fight(&mut self, controls: &Controls) {
+        let tick = self.tick;
         if controls.fire {
             self.fire_gun();
         }

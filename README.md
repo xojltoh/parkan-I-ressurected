@@ -31,11 +31,12 @@ bring you near, and fly into it. Ships in orbit sell information (Tab, C),
 which leads to the jumper, and that to other stars (M). Fuel is money. In a
 fight, shoot at the amber mark: that is where the target will be.
 Everything in the cockpit can also be clicked: the right button frees the mouse,
-a click in the window or on the radar marks a ship, and one on the hatches
-beside the radar steers again. The menu of the left display leads inside your
-own ship, too. The map is on a display as well: its edges turn it, its two
-buttons show more or less of it, and the other display tells about the chosen
-star and has the button for the jump.
+a click in the window or on the radar marks a ship. Another click on it shoots,
+and the mouse steers again, as with a click on the hatches beside the radar. The
+gun needs energy: with all of it on the engine (E) it is silent. The menu of the
+left display leads inside your own ship, too. The map is on a display as well:
+its edges turn it, its two buttons show more or less of it, and the other
+display tells about the chosen star and has the button for the jump.
 
 | In space | | | |
 |---|---|---|---|
@@ -60,16 +61,19 @@ star and has the button for the jump.
 | H, L | helmet, brightness | 4 | aim mark |
 | X | view goes along with rockets | Home | when stuck: back to the entrance |
 
+The keys are places on the keyboard: they stay the same whatever layout, such as
+the Russian one, is on.
+
 To take off again, walk through the small door into the cockpit of your ship, or
 use its computer. The panel with the red
 figure in the last room of your ship heals you.
 
 During films, Space shows the next one and Escape ends them all.
 
-On foot F5 saves and F9 loads. Escape opens the menu, with ten saved games, which are
-in your own data folder, not in the game folder. F1 shows the keys there, and F2
-the options: view, volume, mouse, whole screen and others.
-K turns the music off.
+On foot F5 saves and F9 loads. Escape opens the menu, with ten saved games,
+which are in your own data folder, not in the game folder. F1 shows the keys
+there, where each can be changed, and F2 the options: view, volume, mouse, whole
+screen and others. K turns the music off.
 
 With the name of a station or level, such as `LAB1`, only that is played, and
 Page Up and Down lead to others. `parkan-data list WLD.LIB` shows the names.

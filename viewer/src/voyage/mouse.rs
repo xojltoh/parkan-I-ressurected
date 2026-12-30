@@ -7,7 +7,7 @@ use crate::display::Side;
 use crate::pages::{self, Displays};
 use crate::session::Session;
 use anyhow::Result;
-use parkan_space::flight::Flight;
+use parkan_space::flight::{Flight, Target};
 use winit::keyboard::KeyCode;
 
 impl Voyage {
@@ -41,7 +41,7 @@ impl Voyage {
         displays.may_send = self.may_send();
         displays.is_silent = self.heard.is_none();
         displays.signs = Signs {
-            may_dock: self.messages.iter().any(|(text, _)| text == "D: DOCK"),
+            may_dock: self.may_dock(),
             shows_note: self.note.is_some(),
             ..self.displays.signs
         };
@@ -73,24 +73,47 @@ impl Voyage {
         self.chart.stop();
     }
 
-    pub fn click(&mut self, session: &mut Session) -> Result<()> {
+    /// Returns whether the ship shoots from now on.
+    pub fn click(&mut self, session: &mut Session) -> Result<bool> {
         if let Some(Page::Computer(computer)) = &self.page {
             let content = self.content(computer, session);
             return match self.terminal.action(&computer.place, &content) {
-                Some(action) => self.act(session, action),
-                None => Ok(()),
+                Some(action) => self.act(session, action).map(|()| false),
+                None => Ok(false),
             };
         }
         if self.has_page() || self.is_over() {
-            return Ok(());
+            return Ok(false);
         }
-        let Some(at) = self.pointer else { return Ok(()) };
+        let Some(at) = self.pointer else { return Ok(false) };
         if let Some(side) = Side::BOTH.into_iter().find(|side| side.holds(at)) {
             self.displays.active = side;
         }
         match controls::order(at, self.displays.pages()) {
-            Some(order) => self.follow_order(session, order),
-            None => Ok(()),
+            Some(Order::Mark) => Ok(self.mark_or_shoot(at)),
+            Some(order) => self.follow_order(session, order).map(|()| false),
+            None => Ok(false),
+        }
+    }
+
+    /// Marks the ship near the mouse. If it is marked, or there is none, the
+    /// mouse goes back to the ship, and the gun is fired; the original does
+    /// nothing more then.
+    fn mark_or_shoot(&mut self, at: [usize; 2]) -> bool {
+        let ship = near_in_window(self.flight(), at);
+        if ship.is_some() && self.flight().player.target != ship.map(Target::Ship) {
+            self.choose_ship(ship);
+            return false;
+        }
+        self.steer();
+        true
+    }
+
+    /// Whoever takes over ends the autopilot (`402b60`).
+    fn steer(&mut self) {
+        self.is_pointing = false;
+        if self.flight().player.autopilot {
+            self.toggle_autopilot();
         }
     }
 
@@ -132,15 +155,13 @@ impl Voyage {
                 return self.go_aboard(session, stay);
             }
             Order::Note(is_forward) => self.turn_note(is_forward),
-            Order::Mark => {
-                let ship = self.pointer.and_then(|at| near_in_window(self.flight(), at));
-                self.choose_ship(ship);
-            }
             Order::Pick => {
                 let ship = self.pointer.and_then(|at| on_radar(self.flight(), at));
                 self.choose_ship(ship);
             }
-            Order::Steer => self.is_pointing = false,
+            // A click, which shoots where it can.
+            Order::Mark => {}
+            Order::Steer => self.steer(),
         }
         Ok(())
     }

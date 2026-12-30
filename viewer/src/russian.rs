@@ -16,9 +16,14 @@ pub fn choose(is_russian: bool) {
     IS_RUSSIAN.get_or_init(|| is_russian);
 }
 
+/// Whether it is the Russian edition.
+pub fn is_chosen() -> bool {
+    IS_RUSSIAN.get().copied().unwrap_or(false)
+}
+
 /// What to show for a text.
 pub fn shown(text: &str) -> Cow<'_, str> {
-    if IS_RUSSIAN.get().copied().unwrap_or(false) {
+    if is_chosen() {
         translate(text, DEPTH).map_or(Cow::Borrowed(text), Cow::Owned)
     } else {
         Cow::Borrowed(text)
@@ -355,7 +360,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("DISTANCE: {}", "Дистанция: {}"),
     ("AUTOPILOT", "Автопилот"),
     ("{}  DAY {}  {}", "{}  День {}  {}"),
-    ("D: DOCK", "D: стыковка"),
+    ("{}: DOCK", "{}: стыковка"),
     ("THE DRONE IS BACK", "Дрон вернулся"),
     ("{}. THE COMPUTER IS FURTHER INSIDE", "{}. Компьютер дальше внутри"),
     ("NO TARGET", "Цель не помечена"),
@@ -364,7 +369,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("AUTOPILOT NEEDS A TARGET", "Автопилот: цель не помечена"),
     ("AUTOPILOT ON", "Автопилот ВКЛ"),
     ("SYSTEM {}", "Звезда: {}"),
-    ("E: COMPUTER", "E: компьютер"),
+    ("{}: COMPUTER", "{}: компьютер"),
     ("NOTES", "Сообщения"),
     ("NOTHING YET. ASK SHIPS IN ORBIT FOR INFORMATION.", "Нет сообщений. Спросите корабли на орбите."),
     ("THE SHIELD OF ARGUS IS DOWN. {}", "Щит АРГУСА отключен. Флот Империи входит в систему ЛЕНТИС, полковник Хайдер арестован. Роботы свободны от Гегемаунта. Отличная работа, пилот ПАРКАНА!"),
@@ -420,37 +425,13 @@ const TEXTS: &[(&str, &str)] = &[
     ("CANNOT BE READ", "Не читается"),
     ("THE SAVED GAME IS OF ONE LEVEL ONLY", "Сохранен только один уровень"),
     ("THE SAVED GAME IS OF THE WHOLE GAME", "Сохранена вся игра, а не уровень"),
-    ("MOUSE: LOOK", "Мышь: смотреть"),
-    ("LEFT BUTTON: LASER     RIGHT BUTTON: OTHER GUN", "Левая кнопка: лазер     Правая кнопка: другое оружие"),
-    ("W A S D: MOVE", "W A S D: идти"),
-    ("SPACE: JUMP", "Пробел: прыжок"),
-    ("CTRL: LIE DOWN, STAND UP", "CTRL: лечь, встать"),
-    ("Q, INS: CLIMB A WALL", "Q, INS: лезть на стену"),
-    ("SHIFT: RUN, OR WHILE STANDING: SPYGLASS", "SHIFT: на ходу бег, стоя приближение"),
-    ("X: FOLLOW ROCKETS WITH THE VIEW", "X: камера летит вместе со снарядом"),
     ("THE VIEW FOLLOWS ROCKETS AND BULLETS", "Камера летит вместе со снарядом"),
     ("THE VIEW STAYS WITH YOU", "Камера остаётся с вами"),
     ("YOU SEE: FUEL ({} UNITS)", "Вы видите: ТОПЛИВО ({} ед.)"),
     ("YOU SEE: {}", "Вы видите: {}"),
-    ("1 2 3, WHEEL: MACHINE GUN, CANNON, ROCKETS", "1 2 3, колесо: пулемет, пушка, ракеты"),
-    ("4: AIM MARK     HOME: STUCK, BACK TO THE ENTRANCE", "4: прицел     HOME: застряли, назад ко входу"),
     ("BACK AT THE ENTRANCE", "Вы снова у входа"),
     ("NOT DURING A FIGHT", "Не во время боя"),
-    ("F8, F9: SAVE, LOAD", "F8, F9: сохранить, загрузить"),
-    ("H: HELMET", "H: шлем"),
-    ("M: MUSIC", "M: музыка"),
-    ("L: FULL BRIGHTNESS", "L: полная яркость"),
     ("ESC: MENU", "ESC: меню"),
-    ("MOUSE, 4 6 8 2: TURN     PAGE UP, HOME: ROLL", "Мышь, 4 6 8 2: поворот     PAGE UP, HOME: крен"),
-    ("+ -: SPEED     HOLD X, *: BOOST     SPACE: FIRE", "+ -: скорость     держать X, *: форсаж     Пробел: огонь"),
-    ("ENTER: MISSILE     W: OTHER MISSILE     SHIFT: MINE", "ENTER: ракета     W: другая ракета     SHIFT: мина"),
-    ("I, O: DRONE OUT, BACK", "I, O: выпустить дрон, вернуть"),
-    ("LEFT, RIGHT, CTRL: TARGET SHIP     V: PLANET     A: AUTOPILOT", "Влево, вправо, CTRL: цель - корабль     V: планета     A: автопилот"),
-    ("D, /: DOCK     TO LAND, FLY INTO A PLANET SLOWLY", "D, /: стыковка     Для посадки медленно летите на планету"),
-    ("C: PAY WHAT THE SHIP ASKS", "C: заплатить, сколько просит корабль"),
-    ("N: NOTES     M: STAR MAP     BACKSPACE: LOOK BACK", "N: сообщения     M: карта звезд     BACKSPACE: вид назад"),
-    ("TAB: OTHER DISPLAY     F1 PILOT  F2 HOLD  F3 STARS  F4 PLANET", "TAB: другой дисплей     F1 связь  F2 трюм  F3 звезды  F4 планеты"),
-    ("F5 DAMAGE  F6 TARGET  F7 MENU     F8, F9: SAVE, LOAD     K: MUSIC", "F5 повреждения  F6 цель  F7 меню     F8, F9: сохранить, загрузить     K: музыка"),
     ("NO OPPONENT AVAILABLE", "Оппонент отсутствует"),
     ("NO SHIP SELECTED", "Цель не помечена"),
     ("NO PLANET SELECTED", "Не выбрана планета"),
@@ -459,8 +440,6 @@ const TEXTS: &[(&str, &str)] = &[
     ("SEND", "СБРОС"),
     ("NO OTHER SHIP NEARBY", "Других кораблей поблизости нет"),
     ("NO SHIPS NEARBY", "Кораблей поблизости нет"),
-    ("ENERGY: 0 ALL  S SHIELD  G GUN  B BOTH  E ENGINE", "Энергия: 0 всем  S защита  G пушка  B обе  E двигатель"),
-    ("F SHIELD+ENGINE  H GUN+RADAR  P RADAR+ENGINE  R RADAR", "F защита+двигатель  H пушка+радар  P радар+двигатель  R радар"),
     ("ON FOOT: W A S D, MOUSE, SPACE, SHIFT", "Пешком: W A S D, мышь, пробел, SHIFT"),
     ("LEFT BUTTON: LASER     RIGHT BUTTON, 1 2 3: OTHER GUNS", "Левая кнопка: лазер     Правая кнопка, 1 2 3: другое оружие"),
     ("SHIELD RECOVERING PROCEDURE STARTED", "Идет восстановление Вашего защитного поля"),
@@ -469,6 +448,83 @@ const TEXTS: &[(&str, &str)] = &[
     ("DANGEROUS ZONE: RADIOACTIVE CONTAMINATION!", "Опасная зона: радиоактивное заражение!"),
     ("DANGEROUS ZONE: ABNORMAL TEMPERATURE!", "Опасная зона: высокая температура!"),
     ("DANGEROUS ZONE: VIRUS CONTAMINATION!", "Опасная зона: вирусное заражение!"),
+    // Keys.
+    ("KEYS", "Клавиши"),
+    ("IN SPACE", "В космосе"),
+    ("ON FOOT", "Пешком"),
+    ("MOUSE: TURN     LEFT BUTTON: FIRE     RIGHT BUTTON: FREE THE MOUSE", "Мышь: поворот     Левая кнопка: огонь     Правая кнопка: курсор"),
+    ("FREE MOUSE: CLICK A SHIP TO MARK IT, AGAIN TO SHOOT", "С курсором: щелкните корабль, чтобы пометить, еще раз - огонь"),
+    ("TO LAND, FLY INTO A PLANET SLOWLY", "Посадка: медленно влететь в планету"),
+    ("F8, F9: SAVE, LOAD     ESC: MENU", "F8, F9: сохранить, загрузить     ESC: меню"),
+    ("MOUSE: LOOK     WHEEL: OTHER GUN", "Мышь: смотреть     Колесо: другое оружие"),
+    ("LEFT BUTTON: LASER     RIGHT BUTTON: OTHER GUN", "Левая кнопка: лазер     Правая кнопка: другое оружие"),
+    ("TO TAKE OFF, WALK INTO THE COCKPIT", "Чтобы взлететь, войдите в рубку"),
+    ("DEL: THE USUAL KEYS", "DEL: вернуть обычные"),
+    ("ESC: BACK", "ESC: назад"),
+    ("PRESS THE NEW KEY     ESC: LEAVE IT", "Нажмите новую клавишу     ESC: оставить"),
+    ("SPACE", "Пробел"),
+    ("ARROW LEFT", "Влево"),
+    ("ARROW RIGHT", "Вправо"),
+    ("ARROW UP", "Вверх"),
+    ("ARROW DOWN", "Вниз"),
+    ("NO ENERGY FOR THE GUN", "Пушке не хватает энергии"),
+    ("THE GUN IS BROKEN", "Пушка повреждена"),
+    ("FIRE", "Огонь"),
+    ("LAUNCH A MISSILE", "Пустить ракету"),
+    ("OTHER MISSILE", "Другая ракета"),
+    ("DROP A MINE", "Поставить мину"),
+    ("FASTER", "Быстрее"),
+    ("SLOWER", "Медленнее"),
+    ("BOOST", "Форсаж"),
+    ("TURN LEFT", "Поворот влево"),
+    ("TURN RIGHT", "Поворот вправо"),
+    ("NOSE UP", "Нос вверх"),
+    ("NOSE DOWN", "Нос вниз"),
+    ("ROLL LEFT", "Крен влево"),
+    ("ROLL RIGHT", "Крен вправо"),
+    ("NEXT SHIP", "Следующий корабль"),
+    ("SHIP BEFORE", "Предыдущий корабль"),
+    ("SHIP AHEAD", "Корабль впереди"),
+    ("NEXT PLANET", "Следующая планета"),
+    ("DOCK AT A SHIP", "Стыковка с кораблем"),
+    ("PAY WHAT A SHIP ASKS", "Отдать, что просят"),
+    ("DRONE OUT", "Выпустить дрон"),
+    ("DRONE BACK", "Вернуть дрон"),
+    ("ENERGY FOR ALL", "Энергия: всем"),
+    ("ENERGY: SHIELD", "Энергия: защита"),
+    ("ENERGY: GUN", "Энергия: пушка"),
+    ("ENERGY: ENGINE", "Энергия: двигатель"),
+    ("ENERGY: RADAR", "Энергия: радар"),
+    ("ENERGY: SHIELD, GUN", "Энергия: защита, пушка"),
+    ("ENERGY: SHIELD, ENGINE", "Энергия: защита, двигатель"),
+    ("ENERGY: GUN, RADAR", "Энергия: пушка, радар"),
+    ("ENERGY: ENGINE, RADAR", "Энергия: двигатель, радар"),
+    ("LOOK BACK", "Смотреть назад"),
+    ("OTHER DISPLAY", "Другой дисплей"),
+    ("DISPLAY: CONNECTION", "Дисплей: связь"),
+    ("DISPLAY: HOLD", "Дисплей: трюм"),
+    ("DISPLAY: STAR MAP", "Дисплей: карта"),
+    ("DISPLAY: PLANETS", "Дисплей: планеты"),
+    ("DISPLAY: DAMAGE", "Дисплей: повреждения"),
+    ("DISPLAY: TARGET", "Дисплей: цель"),
+    ("DISPLAY: MENU", "Дисплей: меню"),
+    ("HIDE THE COCKPIT", "Убрать кабину"),
+    ("AHEAD", "Вперед"),
+    ("BACKWARDS", "Назад"),
+    ("TO THE LEFT", "Влево"),
+    ("TO THE RIGHT", "Вправо"),
+    ("JUMP UP", "Прыжок"),
+    ("RUN; SPYGLASS", "Бег; стоя - приближение"),
+    ("LIE DOWN, STAND UP", "Лечь, встать"),
+    ("CLIMB A WALL", "Лезть на стену"),
+    ("MACHINE GUN", "Пулемет"),
+    ("CANNON", "Пушка"),
+    ("VIEW ALONG WITH ROCKETS", "Камера за снарядом"),
+    ("AIM MARK", "Прицел"),
+    ("HELMET", "Шлем"),
+    ("FULL BRIGHTNESS", "Полная яркость"),
+    ("MUSIC", "Музыка"),
+    ("STUCK: TO THE ENTRANCE", "Застряли: ко входу"),
     // Options.
     ("VIEW: HELMET", "Вид: шлем"),
     ("VIEW: WITHOUT HELMET", "Вид: без шлема"),
@@ -485,9 +541,8 @@ const TEXTS: &[(&str, &str)] = &[
     ("WINDOW: NORMAL", "Окно: обычное"),
     ("FILMS AT THE START: ON", "Ролики в начале: да"),
     ("FILMS AT THE START: OFF", "Ролики в начале: нет"),
-    ("SHOW THE KEYS", "Показать клавиши"),
+    ("CHANGE THE KEYS", "Назначить клавиши"),
     ("E: COMPUTER     TO TAKE OFF, WALK INTO THE COCKPIT", "E: компьютер     Чтобы взлететь, войдите в рубку"),
-    ("RIGHT BUTTON: FREE THE MOUSE, CLICK SHIPS AND DISPLAYS     F10: ONLY SPACE", "Правая кнопка: курсор, щелкать корабли и экраны     F10: только космос"),
     ("{}. THE COMPUTER IS NEAR", "{}. Компьютер рядом"),
     ("CLICK TO STEER", "Щелкните, чтобы управлять"),
     ("PARKAN", "Паркан"),
@@ -563,14 +618,6 @@ mod tests {
         assert_eq!(russian("Привет"), None);
         assert_eq!(russian("VELLES 5").as_deref(), Some("Веллес 5"));
         assert_eq!(russian("HADEER BROWN").as_deref(), Some("Бомис ЖЕЛТЫЙ"));
-    }
-
-    #[test]
-    fn help_is_translated() {
-        let help = crate::window::HELP.iter().chain(&crate::voyage::HELP);
-        for line in help.filter(|line| !line.is_empty()) {
-            assert!(russian(line).is_some(), "{line}");
-        }
     }
 
     #[test]

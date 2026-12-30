@@ -734,17 +734,18 @@ fn keys_are_enough_to_land_and_fly_on() -> Result<()> {
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn the_menu_is_drawn() -> Result<()> {
+    use crate::keys::{Keys, Place};
     use crate::menu::{Choice, Menu};
 
     let mut menu = Menu::open(&PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?))?;
     menu.titles = (0..10).map(|i| format!("ALIOTH {i}, 01.02.97")).collect();
     let mut frame = Frame::new(640, 480);
-    menu.draw(&mut frame);
+    menu.draw(&mut frame, &Keys::default());
     picture("menu", &frame)?;
     menu.point([320, 165]);
     ensure!(menu.click([320, 165]) == Some(Choice::ShowSlots));
     menu.press(KeyCode::ArrowDown);
-    menu.draw(&mut frame);
+    menu.draw(&mut frame, &Keys::default());
     picture("slots", &frame)?;
     menu.point([320, 270]);
     ensure!(menu.click([320, 270]) == Some(Choice::Save(9)));
@@ -752,13 +753,18 @@ fn the_menu_is_drawn() -> Result<()> {
     ensure!(menu.press(KeyCode::Escape) == Some(Choice::Continue));
     ensure!(menu.click([400, 290]) == Some(Choice::ShowOptions));
     menu.titles = Options::default().titles();
-    menu.draw(&mut frame);
+    menu.draw(&mut frame, &Keys::default());
     picture("options", &frame)?;
     menu.press(KeyCode::ArrowDown);
     ensure!(menu.press(KeyCode::Enter) == Some(Choice::Change(1)));
     ensure!(menu.press(KeyCode::Escape).is_none());
     ensure!(menu.press(KeyCode::ArrowUp).is_none());
     ensure!(menu.press(KeyCode::Enter) == Some(Choice::Quit));
+    for (name, place) in [("keys-space", Place::Space), ("keys-foot", Place::Foot)] {
+        menu.show_keys(place);
+        menu.draw(&mut frame, &Keys::default());
+        picture(name, &frame)?;
+    }
     Ok(())
 }
 
@@ -884,29 +890,36 @@ fn a_game_begins_with_a_call_for_help() -> Result<()> {
     let mut session = Session::open(&game, "LAB1")?;
     let mut voyage = Voyage::open(&game, &session)?;
     let mut frame = Frame::new(640, 480);
-    for seconds in 1..=50 {
-        for _ in 0..10 {
-            voyage.advance(&mut session, &HashSet::new(), 0.1)?;
+    // Pirates may be faster than the player.
+    for _ in 0..5 {
+        for seconds in 1..=50 {
+            for _ in 0..10 {
+                voyage.advance(&mut session, &HashSet::new(), 0.1)?;
+            }
+            if [9, 16, 32, 45, 50].contains(&seconds) {
+                voyage.draw_space(&mut frame);
+                picture(&format!("begin-{seconds}"), &frame)?;
+            }
+            if seconds == 9 {
+                // The caller is the target; the arrows choose others and come back.
+                let target = |voyage: &Voyage| voyage.state.campaign.flight.player.target;
+                let caller = voyage.state.campaign.contact.clone().context("nobody calls")?;
+                let first = Some(parkan_space::flight::Target::Ship(caller.ship));
+                ensure!(target(&voyage) == first, "{caller:?} is not {:?}", target(&voyage));
+                let class = voyage.state.campaign.flight.ships[&caller.ship].class;
+                ensure!(
+                    [parkan_space::class::CRUISER, parkan_space::class::CARGO].contains(&class),
+                    "a transport of class {class}"
+                );
+                voyage.press(&mut session, KeyCode::ArrowRight)?;
+                voyage.press(&mut session, KeyCode::ArrowLeft)?;
+                ensure!(target(&voyage) == first, "{:?} after {caller:?}", target(&voyage));
+            }
         }
-        if [9, 16, 32, 45, 50].contains(&seconds) {
-            voyage.draw_space(&mut frame);
-            picture(&format!("begin-{seconds}"), &frame)?;
+        if voyage.state.campaign.contact.is_some() {
+            break;
         }
-        if seconds == 9 {
-            // The caller is the target; the arrows choose others and come back.
-            let target = |voyage: &Voyage| voyage.state.campaign.flight.player.target;
-            let caller = voyage.state.campaign.contact.clone().context("nobody calls")?;
-            let first = Some(parkan_space::flight::Target::Ship(caller.ship));
-            ensure!(target(&voyage) == first, "{caller:?} is not {:?}", target(&voyage));
-            let class = voyage.state.campaign.flight.ships[&caller.ship].class;
-            ensure!(
-                [parkan_space::class::CRUISER, parkan_space::class::CARGO].contains(&class),
-                "a transport of class {class}"
-            );
-            voyage.press(&mut session, KeyCode::ArrowRight)?;
-            voyage.press(&mut session, KeyCode::ArrowLeft)?;
-            ensure!(target(&voyage) == first, "{:?} after {caller:?}", target(&voyage));
-        }
+        voyage.restart(&mut session)?;
     }
     let campaign = &mut voyage.state.campaign;
     let caller = campaign.contact.clone().context("nobody calls")?;
@@ -1400,7 +1413,8 @@ fn rooms_are_dangerous_and_walls_heal() -> Result<()> {
 
 fn click(voyage: &mut Voyage, session: &mut Session, at: [usize; 2]) -> Result<()> {
     voyage.point(at);
-    voyage.click(session)
+    voyage.click(session)?;
+    Ok(())
 }
 
 /// Everything in the cockpit can be clicked, and the way inside leads back.
@@ -1541,6 +1555,44 @@ fn displays_follow_the_ships_nearby() -> Result<()> {
     voyage.state.campaign.notes = vec!["A NOTE".to_owned(), "ANOTHER ONE".to_owned()];
     click(&mut voyage, &mut session, [588, 268])?;
     wait(&mut voyage, &mut session, "note")
+}
+
+/// A ship that is marked is shot at with the next click, also when the
+/// autopilot flies; and a silent gun has a reason.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_left_button_shoots() -> Result<()> {
+    use parkan_space::player::Shares;
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    voyage.state.campaign.flight.ships.clear();
+    let shoot = |voyage: &mut Voyage, session: &mut Session| -> Result<bool> {
+        voyage.is_firing = true;
+        voyage.state.campaign.flight.player.charge = 5;
+        let mut has_shot = false;
+        // Longer than the pause between shots.
+        for _ in 0..20 {
+            voyage.advance(session, &HashSet::new(), 0.04)?;
+            has_shot |= voyage.state.campaign.flight.player.charge < 5;
+        }
+        Ok(has_shot)
+    };
+    voyage.click_right();
+    voyage.point([300, 150]);
+    ensure!(voyage.is_pointing() && voyage.click(&mut session)?, "the click does not shoot");
+    ensure!(!voyage.is_pointing() && shoot(&mut voyage, &mut session)?, "nothing is shot");
+    voyage.press(&mut session, KeyCode::KeyV)?;
+    voyage.press(&mut session, KeyCode::KeyA)?;
+    ensure!(voyage.state.campaign.flight.player.autopilot);
+    ensure!(shoot(&mut voyage, &mut session)?, "the autopilot keeps the gun silent");
+    voyage.state.campaign.flight.player.shares = Shares([0, 0, 0, 1]);
+    let before = voyage.message_count();
+    shoot(&mut voyage, &mut session)?;
+    ensure!(voyage.state.campaign.flight.player.charge == 0);
+    ensure!(voyage.message_count() == before + 1, "nobody knows why the gun is silent");
+    Ok(())
 }
 
 /// The first ship of the story mostly holds out against the pirates until they

@@ -36,6 +36,8 @@ also run the tests that need an original installation:
 - `bearings.rs` the ring in the middle of the cockpit and the strips that show
   where the target, the star and the planet are
 - `menu.rs` load, save, start again, quit; `options.rs` what can be set there
+- `keys.rs` which key does what, `keypage.rs` the screen to change that; everything
+  else knows only the usual keys
 - `terminal.rs` how computers look, `voyage/computer.rs` what they do
 - `face.rs` pilots who speak, on the display of the cockpit
 - `film.rs` films on the screen or in the window of the cockpit

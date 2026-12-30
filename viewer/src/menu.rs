@@ -2,6 +2,8 @@
 //! the original has in another program.
 
 use crate::hud::{self, GREEN, SCREEN, WHITE, font, paint, sprite, text};
+use crate::keypage::KeyPage;
+use crate::keys::{Keys, Place};
 use crate::library::{is_russian, open_archive};
 use crate::render::Frame;
 use crate::save::SLOTS;
@@ -62,6 +64,10 @@ pub enum Choice {
     /// The titles of the options are needed.
     ShowOptions,
     Change(usize),
+    ShowKeys,
+    /// Gives an action another key.
+    Bind(usize, KeyCode),
+    ResetKeys,
     Restart,
     Quit,
 }
@@ -76,6 +82,7 @@ pub struct Menu {
     palette: Palette,
     words: &'static Words,
     view: View,
+    keys: KeyPage,
     cursor: usize,
     clock: f32,
     /// What is saved, by slot, or the options.
@@ -106,6 +113,7 @@ impl Menu {
             palette: Palette::parse(&space.read(palette)?)?,
             words: if is_russian(game)? { &RUSSIAN } else { &ENGLISH },
             view: View::Main,
+            keys: KeyPage::default(),
             cursor: 0,
             clock: 0.0,
             titles: Vec::new(),
@@ -120,8 +128,9 @@ impl Menu {
         self.clock = (self.clock + seconds) % 60.0;
     }
 
-    pub fn shows_keys(&self) -> bool {
-        self.view == View::Keys
+    /// Whether the next key is one that the player chooses for something.
+    pub fn is_asking(&self) -> bool {
+        self.view == View::Keys && self.keys.is_asking()
     }
 
     fn rows(&self) -> &[Vec<Sprite>] {
@@ -133,7 +142,11 @@ impl Menu {
     }
 
     /// Chooses the line at a place on the screen of the original.
-    pub fn point(&mut self, [_, y]: [usize; 2]) {
+    pub fn point(&mut self, [x, y]: [usize; 2]) {
+        if self.view == View::Keys {
+            self.keys.point([x, y]);
+            return;
+        }
         let inside = |row: &Vec<Sprite>| {
             let top = usize::try_from(row[0].top).unwrap_or(0);
             (top..top + row[0].height).contains(&y)
@@ -143,22 +156,24 @@ impl Menu {
         }
     }
 
-    pub fn show_keys(&mut self) {
-        self.view = View::Keys;
+    pub fn show_keys(&mut self, place: Place) {
+        (self.view, self.keys) = (View::Keys, KeyPage::new(place));
     }
 
-    fn show_options(&mut self) -> Choice {
+    pub fn show_options(&mut self) -> Choice {
         (self.view, self.cursor) = (View::Options, 0);
         Choice::ShowOptions
     }
 
     pub fn click(&mut self, [x, y]: [usize; 2]) -> Option<Choice> {
+        if self.view == View::Keys {
+            return self.keys.click([x, y]);
+        }
         if self.view == View::Main && MORE.contains(&y) {
             if x >= SCREEN[0] / 2 {
                 return Some(self.show_options());
             }
-            self.show_keys();
-            return None;
+            return Some(Choice::ShowKeys);
         }
         // The field above the lines, or outside of the menu.
         let back = &self.backs[usize::from(self.view != View::Main)];
@@ -170,10 +185,13 @@ impl Menu {
     }
 
     pub fn press(&mut self, key: KeyCode) -> Option<Choice> {
+        if self.view == View::Keys {
+            return self.keys.press(key);
+        }
         let count = self.rows().len().max(1);
         match key {
             KeyCode::Escape => return self.back(),
-            KeyCode::F1 => self.show_keys(),
+            KeyCode::F1 => return Some(Choice::ShowKeys),
             KeyCode::F2 => return Some(self.show_options()),
             KeyCode::ArrowDown => self.cursor = (self.cursor + 1) % count,
             KeyCode::ArrowUp => self.cursor = (self.cursor + count - 1) % count,
@@ -205,7 +223,11 @@ impl Menu {
         }
     }
 
-    pub fn draw(&self, frame: &mut Frame) {
+    pub fn draw(&self, frame: &mut Frame, keys: &Keys) {
+        if self.view == View::Keys {
+            self.keys.draw(frame, &self.small, keys);
+            return;
+        }
         let is_main = self.view == View::Main;
         paint(frame, &self.backs[usize::from(!is_main)], &self.palette);
         let pulse = (self.clock * PULSES_PER_SECOND) as usize % PULSE;

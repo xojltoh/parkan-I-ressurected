@@ -185,17 +185,6 @@ impl Hud {
         let robots = format!("ROBOTS HERE: {}   CLEAR: {clear} OF {size}", game.robots_left());
         centered(frame, &self.small, 48, WHITE, &robots);
     }
-
-    /// Lines in the middle of the screen.
-    pub fn page(&self, frame: &mut Frame, title: &str, lines: &[&str]) {
-        for pixel in &mut frame.pixels {
-            *pixel = *pixel >> 2 & 0x003f_3f3f;
-        }
-        centered(frame, &self.large, 90, GREEN, title);
-        for (i, line) in lines.iter().enumerate() {
-            centered(frame, &self.small, 140 + i * 15, WHITE, line);
-        }
-    }
 }
 
 pub fn font(archive: &Archive, name: &str) -> Result<Font> {

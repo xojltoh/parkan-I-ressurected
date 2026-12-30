@@ -3,6 +3,7 @@
 use crate::controls::Shape;
 use crate::game::{GUNS, Noise, Tone, WEAPONS};
 use crate::hud::{Hud, SCREEN, fill};
+use crate::keys::{self, ACTIONS, Keys, Place};
 use crate::library::find_file;
 use crate::menu::{Choice, Menu};
 use crate::options::{LINES, Line, Options};
@@ -10,7 +11,7 @@ use crate::render::Frame;
 use crate::save::{self, SLOTS, Save};
 use crate::session::{Controls, Session};
 use crate::sound::Speaker;
-use crate::voyage::{self, Voyage};
+use crate::voyage::Voyage;
 use anyhow::{Context, Result, anyhow};
 use parkan_formats::cursor::Cursor;
 use std::collections::HashSet;
@@ -25,7 +26,7 @@ use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::KeyCode;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 /// Radians per unit of mouse movement.
@@ -34,25 +35,6 @@ const SENSITIVITY: f32 = 0.0025;
 const MAX_HEIGHT: usize = 1100;
 /// More pictures would only keep the processor busy.
 const PICTURE_TIME: Duration = Duration::from_micros(16_600);
-
-pub const HELP: [&str; 16] = [
-    "MOUSE: LOOK",
-    "LEFT BUTTON: LASER     RIGHT BUTTON: OTHER GUN",
-    "W A S D: MOVE",
-    "SPACE: JUMP",
-    "CTRL: LIE DOWN, STAND UP",
-    "Q, INS: CLIMB A WALL",
-    "SHIFT: RUN, OR WHILE STANDING: SPYGLASS",
-    "X: FOLLOW ROCKETS WITH THE VIEW",
-    "1 2 3, WHEEL: MACHINE GUN, CANNON, ROCKETS",
-    "4: AIM MARK     HOME: STUCK, BACK TO THE ENTRANCE",
-    "F8, F9: SAVE, LOAD",
-    "H: HELMET",
-    "M: MUSIC",
-    "L: FULL BRIGHTNESS",
-    "",
-    "ESC: MENU",
-];
 
 /// The corner and the size of the picture in a window, with the proportions of
 /// the original screen; what is left stays black.
@@ -199,6 +181,9 @@ impl App {
             speaker.music_level = f32::from(self.options.music) / 100.0;
             speaker.sound_level = f32::from(self.options.sound) / 100.0;
         }
+        if let Some(voyage) = &mut self.voyage {
+            voyage.keys = self.options.keys.clone();
+        }
         if let Some(surface) = &self.surface {
             let screen = self.options.whole_screen.then_some(Fullscreen::Borderless(None));
             surface.window().set_fullscreen(screen);
@@ -286,9 +271,17 @@ impl App {
                 self.pause(false);
                 self.report(result.map(|()| "SAVED"));
             }
-            Choice::ShowOptions => self.menu.titles = self.options.titles(),
+            Choice::ShowOptions => {
+                self.menu.show_options();
+                self.menu.titles = self.options.titles();
+            }
+            Choice::ShowKeys => self.menu.show_keys(self.place()),
+            Choice::Bind(action, key) => self.set_options(|options| {
+                options.keys.bind(&ACTIONS[action], key);
+            }),
+            Choice::ResetKeys => self.set_options(|options| options.keys = Keys::default()),
             Choice::Change(line) => match LINES.get(line) {
-                Some(Line::Keys) => self.menu.show_keys(),
+                Some(Line::Keys) => self.menu.show_keys(self.place()),
                 Some(&line) => {
                     self.set_options(|options| options.change(line));
                     self.menu.titles = self.options.titles();
@@ -376,7 +369,7 @@ impl App {
                 return self.choose(event_loop, choice);
             }
         } else if let Some(voyage) = self.voyage.as_mut().filter(|voyage| voyage.is_pointing()) {
-            return voyage.click(&mut self.session);
+            self.firing[0] = voyage.click(&mut self.session)?;
         } else {
             self.firing[0] = true;
         }
@@ -417,8 +410,21 @@ impl App {
         }
     }
 
-    fn controls(&self) -> Controls {
-        let held = |key| self.keys.contains(&key);
+    /// Which game the player is in.
+    fn place(&self) -> Place {
+        if self.is_in_space() { Place::Space } else { Place::Foot }
+    }
+
+    /// Whose keys count now. Menus, computers and films have their own, which
+    /// always are the same.
+    fn place_of_keys(&self) -> Option<Place> {
+        let has_other = |voyage: &Voyage| voyage.has_page() || voyage.films.is_showing();
+        let is_free = !self.paused && !self.voyage.as_ref().is_some_and(has_other);
+        is_free.then(|| self.place())
+    }
+
+    fn controls(&self, keys: &HashSet<KeyCode>) -> Controls {
+        let held = |key| keys.contains(&key);
         let axis = |more, less| f32::from(i8::from(held(more)) - i8::from(held(less)));
         Controls {
             ahead: axis(KeyCode::KeyW, KeyCode::KeyS),
@@ -475,14 +481,18 @@ impl App {
     }
 
     fn advance_games(&mut self, seconds: f32) -> Result<()> {
+        let keys = match self.place_of_keys() {
+            Some(place) => self.options.keys.meanings(place, &self.keys),
+            None => self.keys.clone(),
+        };
         if let Some(voyage) = &mut self.voyage {
             voyage.is_firing = self.firing[0] && voyage.is_in_space() && !voyage.is_pointing();
-            voyage.advance(&mut self.session, &self.keys, seconds)?;
+            voyage.advance(&mut self.session, &keys, seconds)?;
             if voyage.has_page() || voyage.is_in_space() || voyage.films.is_showing() {
                 return Ok(());
             }
         }
-        self.session.advance(self.controls(), seconds)
+        self.session.advance(self.controls(&keys), seconds)
     }
 
     fn sound_in_space(&mut self, seconds: f32) -> Result<()> {
@@ -545,12 +555,7 @@ impl App {
             voyage.draw_page(&mut self.frame, &self.session);
         }
         if self.paused {
-            if self.menu.shows_keys() {
-                let help = if voyage.is_some() { &voyage::HELP[..] } else { &HELP[..] };
-                self.hud.page(&mut self.frame, "PARKAN", help);
-            } else {
-                self.menu.draw(&mut self.frame);
-            }
+            self.menu.draw(&mut self.frame, &self.options.keys);
         }
         self.draw_pointer();
 
@@ -578,10 +583,16 @@ impl App {
     }
 
     fn press(&mut self, event_loop: &ActiveEventLoop, key: KeyCode) -> Result<()> {
-        if self.paused && !matches!(key, KeyCode::F5 | KeyCode::F8 | KeyCode::F9) {
+        let is_for_all = matches!(key, KeyCode::F5 | KeyCode::F8 | KeyCode::F9);
+        if self.paused && (self.menu.is_asking() || !is_for_all) {
             let choice = self.menu.press(key);
             return choice.map_or(Ok(()), |choice| self.choose(event_loop, choice));
         }
+        let key = match self.place_of_keys() {
+            Some(place) => self.options.keys.meaning(place, key),
+            None => Some(key),
+        };
+        let Some(key) = key else { return Ok(()) };
         if !self.paused
             && let Some(voyage) = &mut self.voyage
             && voyage.press(&mut self.session, key)?
@@ -705,7 +716,7 @@ impl ApplicationHandler for App {
                 self.session.game.choose_weapon((gun + step) % count + 1);
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                let PhysicalKey::Code(key) = event.physical_key else { return };
+                let Some(key) = keys::place_of(&event) else { return };
                 if event.state == ElementState::Released {
                     self.keys.remove(&key);
                 } else if self.keys.insert(key) {

@@ -14,6 +14,8 @@ mod face;
 mod film;
 mod game;
 mod hud;
+mod keypage;
+mod keys;
 mod library;
 mod light;
 mod menu;
