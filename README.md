@@ -13,11 +13,13 @@ This project is a new engine for it, written in Rust from the ground up. It
 reads the files of the original and runs natively on Windows, macOS and Linux,
 without Wine or an emulator. **You need an original copy**, such as the one from
 GOG, in English or Russian; no file of the game is part of this project.
+All pictures here are from the new engine.
 
 | | |
 |---|---|
 | ![A robot, seen through the helmet](docs/pictures/robot.jpg) | ![A robot in the hall of a station](docs/pictures/station.jpg) |
 | ![The map of a system and a planet on the displays](docs/pictures/planets.jpg) | ![A corridor of a station](docs/pictures/corridor.jpg) |
+| ![A computer in a colony](docs/pictures/computer.jpg) | ![The screen to change the keys](docs/pictures/keys.jpg) |
 
 ## What works
 
@@ -34,6 +36,8 @@ This is a project of fans, with no ties to the makers of the game. The names and
 the pictures of the game belong to their owners.
 
 ## Download
+
+![The launcher, with what is new](docs/pictures/launcher.png)
 
 Take the package for your system from the
 [releases](https://github.com/xojltoh/parkan-I-ressurected/releases), unpack
