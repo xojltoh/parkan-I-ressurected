@@ -49,6 +49,8 @@ pub struct Frame {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u32>,
+    /// How much larger than usual everything in a level is.
+    pub zoom: f32,
     /// Inverse distance of each pixel; 0 is infinitely far.
     depth: Vec<f32>,
 }
@@ -122,7 +124,7 @@ struct Projected {
 impl Frame {
     pub fn new(width: usize, height: usize) -> Self {
         let size = width * height;
-        Self { width, height, pixels: vec![0; size], depth: vec![0.0; size] }
+        Self { width, height, pixels: vec![0; size], zoom: 1.0, depth: vec![0.0; size] }
     }
 
     /// Draws the level the player is in, which is the first, and what is seen
@@ -131,8 +133,8 @@ impl Frame {
     pub fn draw(&mut self, parts: &[Part], min_light: f32, seconds: f32) {
         self.pixels.fill(0);
         self.depth.fill(0.0);
-        let mut views: Vec<_> =
-            parts.iter().map(|part| View::new(&part.camera, self.width, self.height)).collect();
+        let view = |part: &Part| View::new(&part.camera, [self.width, self.height], self.zoom);
+        let mut views: Vec<_> = parts.iter().map(view).collect();
         let mut triangles = Vec::new();
         for (view, part) in views.iter_mut().zip(parts) {
             if let Some((corners, _)) = part.opening
@@ -262,7 +264,7 @@ struct Triangle<'a> {
 }
 
 impl<'a> View<'a> {
-    fn new(camera: &Camera, width: usize, height: usize) -> Self {
+    fn new(camera: &Camera, [width, height]: [usize; 2], zoom: f32) -> Self {
         let (forward, right) = (camera.forward(), camera.right());
         Self {
             position: camera.position,
@@ -271,7 +273,7 @@ impl<'a> View<'a> {
             height: height as f32,
             middle: height as f32 * 0.5,
             // A vertical field of view of 74 degrees, like 90 across at 4:3.
-            focal: height as f32 * 0.5 / 0.75,
+            focal: height as f32 * 0.5 / 0.75 * zoom,
             triangles: Vec::new(),
             seen: Vec::new(),
             sides: Vec::new(),

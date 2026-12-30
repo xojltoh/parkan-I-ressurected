@@ -320,11 +320,14 @@ fn the_story_can_be_played_to_its_end() {
         assert!(approach(1).iter().any(|event| matches!(event, Event::Landed(_))));
         let stay = land(&mut campaign, planet);
         assert_eq!((stay.world.as_str(), stay.clan), ("STATION", 2));
+        let teleport = campaign.story.teleport.expect("his orders tell about the teleport");
+        assert!(stay.news.contains("SECRET TELEPORT"), "{}", stay.news);
+        assert_eq!(campaign.messages.last(), Some(&stay.news));
+        assert_eq!(land(&mut campaign, planet).news, stay.news, "they stay the same");
         let deeds = Deeds { cleared: true, relation: -1000, ..Deeds::default() };
         campaign.leave(&stay, &deeds);
         assert!(campaign.is_valid());
 
-        let teleport = campaign.story.teleport.expect("he tells about the teleport");
         campaign.jump(campaign.story.teleport_system(&campaign.map).unwrap()).unwrap();
         assert_eq!(land(&mut campaign, teleport).secret, Some(Secret::Teleport));
         let mut beyond = start(seed + 100).map;

@@ -16,6 +16,8 @@ const FINDS: [usize; 11] = [13, 14, 17, 15, 16, 18, 19, 20, 23, 22, 25];
 /// Steps after those above.
 const HEGEMOUNT: u32 = 11;
 const TELEPORT: u32 = 100;
+/// The event of the system he waits in.
+pub(crate) const HEGEMOUNT_HERE: usize = 4;
 /// The first one that is in the hidden sector.
 const FIRST_HIDDEN: u32 = 8;
 const WANDERER_CLASS: u8 = 10;
@@ -108,7 +110,7 @@ impl Story {
             let system = &mut map.systems[number];
             let first = system.planets.start;
             system.planets = first..first + usize::from(there);
-            system.event = if there { 4 } else { 3 };
+            system.event = if there { HEGEMOUNT_HERE } else { 3 };
         }
     }
 }
@@ -330,10 +332,26 @@ impl Campaign {
         let planet = planets.start + self.flight.random.below(planets.len());
         self.story.teleport = Some(planet);
         self.map.planets[planet].mine = self.map.planets[planet].mine.max(1);
-        let (number, place) = self.address(planet);
-        Some(format!(
+        Some(self.order_to_hegemount(planet))
+    }
+
+    fn order_to_hegemount(&self, teleport: usize) -> String {
+        let (number, place) = self.address(teleport);
+        format!(
             "TO HEGEMOUNT: DESTROY PARKAN IMMEDIATELY! ASAP, ELIMINATE SECRET TELEPORT ON PLANET {number} IN {place}! HIDER. ARGUS BASE."
-        ))
+        )
+    }
+
+    /// Whoever lands at Hegemount reads his orders before the fight
+    /// (`416aff`).
+    pub(crate) fn read_orders(&mut self) -> String {
+        if let Some(planet) = self.story.teleport {
+            return self.order_to_hegemount(planet);
+        }
+        self.story.step = self.story.step.max(TELEPORT);
+        let text = self.tell();
+        self.say(text.clone());
+        text
     }
 
     /// The machine brings the player back to when Hegemount was there.
@@ -355,13 +373,12 @@ impl Campaign {
         self.story.deadline = 0;
         self.story.appear(&mut self.map, system, self.flight.time);
         self.flight.lose_planets();
-        if self.story.step < TELEPORT {
-            self.story.step = TELEPORT;
-        }
         self.trigger(crate::script::STATION, 0);
         self.trigger(crate::script::STATION, 1);
-        let text = self.tell();
-        self.say(text);
+        // Who landed in a game saved long ago did not see them.
+        if self.story.teleport.is_none() {
+            self.read_orders();
+        }
     }
 
     /// Where the player gets what, from the nearest system on.
@@ -420,6 +437,9 @@ impl Campaign {
         }
         if self.story.time_machine == Some(planet) {
             return "ORDER FROM HEGEMOUNT: DEFEND YOUR PLANETARY TIME MACHINE FROM PARKAN'S PILOT! KILL HIM AND RETURN MY TIME MACHINE KEY!".to_owned();
+        }
+        if self.map.systems[self.flight.system].event == HEGEMOUNT_HERE {
+            return self.read_orders();
         }
         if self.story.beyond {
             return "ATTENTION! ORDER FOR LANDING: IMPERIAL SECURITY PROBE FS-12. ATTN.: COLONEL HIDER. SIR! YOU MUST TURN OFF THE SHIELD AND DROP YOUR WEAPON IMMEDIATELY! GENERAL HOOKS.".to_owned();

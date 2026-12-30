@@ -9,7 +9,7 @@ use crate::galaxy::{EMPTY, PARKAN};
 use crate::mission::{Mission, Task};
 use crate::names::ITEM_LIST;
 use crate::player::WHOLE;
-use crate::story::KOSTIN;
+use crate::story::{HEGEMOUNT_HERE, KOSTIN};
 use parkan_formats::dialogue::Topic;
 use serde::{Deserialize, Serialize};
 
@@ -180,7 +180,7 @@ impl Campaign {
             Some(Secret::Teleport)
         } else if self.story.time_machine == Some(number) && self.flight.player.items[KEY] > 0 {
             Some(Secret::TimeMachine)
-        } else if event == 4 {
+        } else if event == HEGEMOUNT_HERE {
             Some(Secret::Hegemount)
         } else {
             None

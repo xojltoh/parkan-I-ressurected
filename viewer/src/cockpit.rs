@@ -11,11 +11,13 @@ use crate::hud::{
 use crate::library::{Library, is_russian, open_archive};
 use crate::pages::{Displays, Opening, Page};
 use crate::render::Frame;
+use crate::starchart::{Chart, Stars};
 use anyhow::Result;
 use parkan_formats::font::Font;
 use parkan_formats::image::Palette;
 use parkan_formats::sprite::Sprite;
 use parkan_formats::starmap::StarMap;
+use parkan_space::campaign::Campaign;
 use parkan_space::class::{CLASSES, FIRST_DRONE};
 use parkan_space::flight::{BodyKind, Flight, HATE, Role, Ship, Target};
 use parkan_space::names;
@@ -92,11 +94,12 @@ impl Cockpit {
     pub fn draw(
         &self,
         frame: &mut Frame,
-        map: &StarMap,
-        flight: &Flight,
+        campaign: &Campaign,
         displays: &Displays,
         speaker: Option<&Speaker>,
+        (chart, stars): (&Chart, &Stars),
     ) {
+        let (map, flight) = (&campaign.map, &campaign.flight);
         if !displays.signs.looks_back {
             self.mark_target(frame, flight);
         }
@@ -112,6 +115,14 @@ impl Cockpit {
             let draw = |frame: &mut Frame, page| match page {
                 Page::Connection => self.connection(frame, speaker, side),
                 Page::Planet => self.planet(frame, map, flight, side),
+                Page::Map => {
+                    let place = (side, displays.pointer);
+                    chart.draw(frame, &self.small, (stars, palette), campaign, place);
+                }
+                Page::Star => {
+                    self.screens.back(frame, palette, side);
+                    chart.describe(frame, &self.small, campaign, side);
+                }
                 page => self.page(frame, flight, displays, (side, page)),
             };
             match displays.opening(side) {

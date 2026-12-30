@@ -17,14 +17,14 @@ use crate::russian::shown;
 use crate::session::{Session, seed};
 use crate::sky::Sky;
 use crate::speech::Speech;
-use crate::starchart::{Chart, Stars};
+use crate::starchart::{Chart, MapOrder, Stars};
 use crate::terminal::Terminal;
 use anyhow::{Context, Result};
 use computer::Use;
 use parkan_formats::font::Font;
 use parkan_formats::scenario;
 use parkan_formats::starmap::StarMap;
-use parkan_space::campaign::{Campaign, NoJump};
+use parkan_space::campaign::Campaign;
 use parkan_space::flight::{Event, FUEL, ITEMS, ShipId, Target};
 use parkan_space::names;
 use parkan_space::player::{Choice, Controls, Player, Shares};
@@ -123,7 +123,6 @@ impl State {
 
 /// Something shown over the game, which waits as long.
 enum Page {
-    Chart(Chart),
     Notes,
     Text(String),
     Computer(Use),
@@ -174,6 +173,7 @@ pub struct Voyage {
     cockpit: Cockpit,
     speaker: Option<Speaker>,
     stars: Stars,
+    chart: Chart,
     /// Seconds since the last jump, as long as its flash is seen.
     flash: Option<f32>,
     pointer: Option<[usize; 2]>,
@@ -215,8 +215,10 @@ impl Voyage {
         let scenes = read_scenes(folder)?;
         let sky = Sky::open(folder)?;
         let stars = Stars::open(folder, sky.palette())?;
+        let campaign = Campaign::new(seed(), scenes.clone());
         let mut voyage = Self {
-            state: State { campaign: Campaign::new(seed(), scenes.clone()), stay: None },
+            chart: Chart::new(&campaign),
+            state: State { campaign, stay: None },
             folder: folder.to_owned(),
             scenes,
             cockpit: Cockpit::open(folder, &session.library, sky.palette())?,
@@ -267,6 +269,7 @@ impl Voyage {
     }
 
     fn enter_system(&mut self) -> Result<()> {
+        self.chart = Chart::new(&self.state.campaign);
         self.sky.enter(&self.state.campaign.map, &self.state.campaign.flight)
     }
 
@@ -379,11 +382,12 @@ impl Voyage {
 
     fn advance_displays(&mut self) {
         self.displays.pointer = self.pointer.filter(|_| self.is_pointing());
+        self.chart.advance();
         let flight = &self.state.campaign.flight;
         let has_pilot = self.speaker.is_some();
         let has_ship = matches!(flight.player.target, Some(Target::Ship(id)) if flight.ships.contains_key(&id));
         self.displays.advance(|page| match page {
-            pages::Page::Menu | pages::Page::Damage => true,
+            pages::Page::Menu | pages::Page::Damage | pages::Page::Map | pages::Page::Star => true,
             pages::Page::Connection => has_pilot,
             pages::Page::Hold => flight.player.items.iter().any(|&count| count > 0),
             pages::Page::Planet => flight.shown_body().is_some(),
@@ -401,12 +405,22 @@ impl Voyage {
             }
             return;
         }
-        if page == pages::Page::Hold {
-            self.displays.show_hold(&campaign.flight.player);
-        } else {
-            self.displays.show(self.displays.active, page);
+        let is_near = self.chart.is_near();
+        match page {
+            pages::Page::Hold => {
+                self.displays.show_hold(&campaign.flight.player);
+            }
+            pages::Page::Map => {
+                self.displays.show_map(is_near);
+                // Nothing can be chosen there without it.
+                self.is_pointing = true;
+            }
+            _ => {
+                self.displays.show(self.displays.active, page);
+            }
         }
-        if page == pages::Page::Planet && campaign.flight.shown_body().is_none() {
+        let has_planets = page == pages::Page::Planet || page == pages::Page::Map && is_near;
+        if has_planets && campaign.flight.shown_body().is_none() {
             campaign.choose_planet(true);
         }
         let sound = if page == pages::Page::Menu { "F7.WAV" } else { "BUTTON.WAV" };
@@ -533,7 +547,10 @@ impl Voyage {
         let name = self.name(&stay);
         let is_near = stay.place == Place::Parkan;
         let way = if is_near { "NEAR" } else { "FURTHER INSIDE" };
-        session.game.say(format!("{name}. THE COMPUTER IS {way}"));
+        // What happened on arrival is news here, and no longer back in space.
+        self.messages.clear();
+        let news = std::mem::take(&mut self.state.campaign.messages).pop();
+        session.game.say(news.unwrap_or_else(|| format!("{name}. THE COMPUTER IS {way}")));
         let film = self.arrival_film(&stay);
         self.films.show(film.into_iter().chain(["OUTDOOR.NAV".to_owned()]));
         self.state.stay = Some(stay);
@@ -703,7 +720,7 @@ impl Voyage {
                     self.say("NOTHING TO PAY, OR NOT ENOUGH FUEL");
                 }
             }
-            KeyCode::KeyM | KeyCode::F3 => self.page = Some(Page::Chart(Chart::new(campaign))),
+            KeyCode::KeyM | KeyCode::F3 => self.show(pages::Page::Map),
             KeyCode::KeyN => self.page = Some(Page::Notes),
             _ => return false,
         }
@@ -726,17 +743,6 @@ impl Voyage {
     }
 
     fn press_in_page(&mut self, session: &mut Session, key: KeyCode) -> Result<()> {
-        if let Some(Page::Chart(chart)) = &mut self.page {
-            match key {
-                KeyCode::Escape | KeyCode::KeyM | KeyCode::F3 => self.page = None,
-                KeyCode::Enter => {
-                    let system = chart.cursor;
-                    return self.jump(system);
-                }
-                _ => chart.press(key),
-            }
-            return Ok(());
-        }
         if let Some(Page::Computer(_)) = self.page {
             return self.press_in_computer(session, key);
         }
@@ -746,20 +752,59 @@ impl Voyage {
         Ok(())
     }
 
-    fn jump(&mut self, system: usize) -> Result<()> {
-        match self.state.campaign.jump(system) {
-            Ok(()) => {
-                self.page = None;
-                self.sounds.extend([("JUMP1.WAV", 0.8), voice::JUMP]);
-                self.enter_system()?;
-                self.flash = Some(0.0);
-                let name = names::system(&self.state.campaign.map, system);
-                self.say(format!("SYSTEM {name}"));
+    #[cfg(test)]
+    pub fn message_count(&self) -> usize {
+        self.messages.len()
+    }
+
+    #[cfg(test)]
+    pub fn chart_star(&self) -> usize {
+        self.chart.star
+    }
+
+    fn use_map(&mut self, order: MapOrder) -> Result<()> {
+        let campaign = &mut self.state.campaign;
+        let is_done = match order {
+            MapOrder::Turn(way) => {
+                self.chart.start(way);
+                return Ok(());
             }
-            Err(NoJump::Here) => self.page = None,
-            // The map says why.
-            Err(_) => self.sounds.push(("ERROR.WAV", 0.6)),
+            MapOrder::Pick => match self.pointer {
+                Some(at) => self.chart.pick(campaign, self.displays.active, at),
+                None => false,
+            },
+            MapOrder::Widen => {
+                let is_wider = self.chart.widen(campaign);
+                if !is_wider && self.chart.is_near() {
+                    self.say("YOU NEED A JUMPER TO SEE THE STARS");
+                }
+                is_wider
+            }
+            MapOrder::Narrow => self.chart.narrow(campaign),
+            MapOrder::Jump => return self.jump(),
+        };
+        if !is_done {
+            return Ok(());
         }
+        if matches!(order, MapOrder::Widen | MapOrder::Narrow) {
+            self.displays.show_map(self.chart.is_near());
+        }
+        self.sounds.push(("SWITCH.WAV", 0.6));
+        Ok(())
+    }
+
+    /// To the star that is chosen on the map.
+    fn jump(&mut self) -> Result<()> {
+        let system = self.chart.star;
+        if !self.chart.may_jump(&self.state.campaign) || self.state.campaign.jump(system).is_err() {
+            self.sounds.push(("ERROR.WAV", 0.6));
+            return Ok(());
+        }
+        self.sounds.extend([("JUMP1.WAV", 0.8), voice::JUMP]);
+        self.enter_system()?;
+        self.flash = Some(0.0);
+        let name = names::system(&self.state.campaign.map, system);
+        self.say(format!("SYSTEM {name}"));
         Ok(())
     }
 
@@ -780,7 +825,7 @@ impl Voyage {
             let mut displays = self.displays;
             displays.signs = Signs { looks_back: true, ..Signs::default() };
             displays.is_open = false;
-            self.cockpit.draw(frame, &campaign.map, &campaign.flight, &displays, None);
+            self.cockpit.draw(frame, campaign, &displays, None, (&self.chart, &self.stars));
         }
     }
 
@@ -791,8 +836,9 @@ impl Voyage {
         if let Some(age) = self.flash {
             self.stars.flash(frame, age, self.cockpit.palette());
         }
-        let (map, displays) = (&self.state.campaign.map, self.displays());
-        self.cockpit.draw(frame, map, flight, &displays, self.speaker.as_ref());
+        let (campaign, displays) = (&self.state.campaign, self.displays());
+        let map = (&self.chart, &self.stars);
+        self.cockpit.draw(frame, campaign, &displays, self.speaker.as_ref(), map);
         let messages: Vec<_> = self.messages.iter().map(|(message, _)| message.as_str()).collect();
         self.cockpit.say(frame, &messages);
         self.cockpit.hint(frame, &displays);
@@ -802,17 +848,11 @@ impl Voyage {
     }
 
     pub fn draw_page(&self, frame: &mut Frame, session: &Session) {
-        let campaign = &self.state.campaign;
         let (title, body) = match &self.page {
             None => {
                 if !self.is_in_space() && session.screen().is_some() {
                     centered(frame, &self.small, 66, GREEN, "E: COMPUTER");
                 }
-                return;
-            }
-            Some(Page::Chart(chart)) => {
-                let pictures = (&self.stars, self.cockpit.palette());
-                chart.draw(frame, [&self.small, &self.large], pictures, campaign);
                 return;
             }
             Some(Page::Computer(computer)) => {

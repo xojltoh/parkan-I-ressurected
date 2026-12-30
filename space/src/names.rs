@@ -122,7 +122,8 @@ pub fn star(map: &StarMap, number: usize) -> String {
     format!("{} {sector}", group(map, number))
 }
 
-fn group(map: &StarMap, number: usize) -> &'static str {
+/// The group of a system.
+pub fn group(map: &StarMap, number: usize) -> &'static str {
     // Names are in the order of the groups in the map.
     let groups = map.systems[..=number].windows(2);
     let index =

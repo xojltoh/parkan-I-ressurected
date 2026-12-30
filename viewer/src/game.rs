@@ -3,7 +3,7 @@
 use crate::assets::{Assets, ITEM_KINDS};
 use crate::library::Extent;
 use crate::passage::Passage;
-use crate::render::{Actors, Camera, Light, Point, dot, subtract};
+use crate::render::{Actors, Camera, Light, Point, cross, dot, subtract};
 use crate::robot::{self, KINDS, Robot, SMALLEST};
 use crate::scene::{Gate, Scene, Sprite};
 use crate::speech::{Feeling, Speech};
@@ -38,6 +38,12 @@ const SHOT_LIGHT: f32 = 68_000.0;
 /// Shots start below the eye.
 const MUZZLE: f32 = 30.0;
 const REACH: f32 = 80.0;
+/// A thing no more than 30 of 320 pixels from the middle is looked at, from up
+/// to 537600 of the game's units away, which are 70 to one here.
+const MIDDLE: f32 = 30.0 / 320.0;
+const SIGHT: f32 = 7680.0;
+/// The middle of things above the floor.
+const LIFT: f32 = 20.0;
 /// The player above the eye.
 pub const HEAD: f32 = 12.0;
 /// Longer than any view in the levels.
@@ -186,6 +192,12 @@ pub struct Game {
     pub noises: Vec<Noise>,
     #[serde(skip)]
     message: Option<(String, f32)>,
+    /// What the player looks at.
+    #[serde(skip)]
+    seen: Option<String>,
+    /// The view goes along with what the other gun shoots.
+    #[serde(skip)]
+    pub follows_shots: bool,
     /// Seconds until a fight counts as over.
     #[serde(skip)]
     fight: f32,
@@ -254,6 +266,8 @@ struct Shot {
     direction: Point,
     age: f32,
     by_player: bool,
+    /// The view goes along with it.
+    is_followed: bool,
     beyond: Beyond,
 }
 
@@ -355,6 +369,8 @@ impl Game {
             effects: Vec::new(),
             noises: Vec::new(),
             message: None,
+            seen: None,
+            follows_shots: false,
             fight: 0.0,
             speech: Speech::default(),
             random: Random::new(seed),
@@ -541,7 +557,7 @@ impl Game {
     }
 
     pub fn message(&self) -> Option<&str> {
-        self.message.as_ref().map(|(text, _)| text.as_str())
+        self.message.as_ref().map(|(text, _)| text).or(self.seen.as_ref()).map(String::as_str)
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
@@ -720,7 +736,45 @@ impl Game {
             direction: unit(subtract(target, hand)),
             age: 0.0,
             by_player: true,
+            is_followed: gun > 0
+                && self.follows_shots
+                && self.shots.iter().all(|shot| !shot.is_followed),
             beyond: None,
+        });
+    }
+
+    pub fn is_fighting(&self) -> bool {
+        self.fight > 0.0
+    }
+
+    /// Where the shot is that the view goes along with.
+    pub fn followed(&self) -> Option<Point> {
+        self.shots.iter().find(|shot| shot.is_followed).map(|shot| shot.position)
+    }
+
+    /// Tells what thing is in the middle of the view (`1000f1a0`).
+    pub fn look(&mut self, scene: &Scene, camera: &Camera, zoom: f32) {
+        let [ahead, right] = [camera.forward(), camera.right()];
+        let down = cross(ahead, right);
+        let items = self.levels.get(&self.level).into_iter().flat_map(|level| &level.items);
+        let seen = items.filter_map(|item| {
+            let [x, y, z] = item.position;
+            // Not the floor below it.
+            let place = [x, y, z + LIFT];
+            let way = subtract(place, camera.position);
+            let depth = dot(way, ahead);
+            let is_central =
+                [right, down].iter().all(|&axis| (dot(way, axis) * zoom).abs() < depth * MIDDLE);
+            let is_seen = is_central
+                && dot(way, way) < SIGHT * SIGHT
+                && obstacle(scene, camera.position, place).is_none();
+            is_seen.then_some((depth, item))
+        });
+        let nearest = seen.min_by(|a, b| a.0.total_cmp(&b.0));
+        self.seen = nearest.map(|(_, item)| match item.cargo {
+            Some(count) if item.kind == FUEL => format!("YOU SEE: FUEL ({count} UNITS)"),
+            Some(_) => format!("YOU SEE: {}", ITEM_LIST[item.kind].name),
+            None => format!("YOU SEE: {}", item_name(item.kind)),
         });
     }
 
@@ -741,6 +795,7 @@ impl Game {
                         direction,
                         age: 0.0,
                         by_player: false,
+                        is_followed: false,
                         beyond: room.beyond(),
                     });
                     self.shots.extend(shots);
@@ -817,6 +872,8 @@ impl Game {
                 && end.is_none_or(|end| part < end)
             {
                 shot.position = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * part);
+                // The levels are drawn from the player's one.
+                shot.is_followed = false;
                 if there.is_some() {
                     shot.position = passage.outward(shot.position);
                     shot.direction = passage.direction_outward(shot.direction);
@@ -1449,6 +1506,7 @@ mod tests {
             direction: [-1.0, 0.0, 0.0],
             age: 0.0,
             by_player: true,
+            is_followed: false,
             beyond: Some(0),
         }];
         game.update(&here, &passages, &CAMERA, 0.0, Orders::default(), 1.0 / 30.0);
@@ -1754,5 +1812,49 @@ mod tests {
         let level = Population::new(&scene, [0.0; 3], &mut Random::new(3));
         assert_eq!(level.robots.len(), MAX_ROBOTS);
         assert!(level.robots.iter().all(|robot| robot.body().feet[0] > CLEARANCE));
+    }
+
+    #[test]
+    fn what_is_in_the_middle_of_the_view_is_named() {
+        let open = scene(false);
+        let mut game = Game::new(1, 1);
+        game.level = "here".to_owned();
+        let level = game.levels.entry("here".to_owned()).or_default();
+        level.items = vec![
+            Item { kind: FUEL, position: [900.0, 0.0, 150.0], cargo: Some(27) },
+            Item { kind: 6, position: [1000.0, 400.0, 150.0], cargo: None },
+        ];
+        game.look(&open, &CAMERA, 1.0);
+        assert_eq!(game.message(), Some("YOU SEE: FUEL (27 UNITS)"));
+        game.look(&open, &Camera { yaw: 0.38, ..CAMERA }, 1.0);
+        assert_eq!(game.message(), Some("YOU SEE: SPARE PARTS"));
+        game.look(&open, &Camera { yaw: 0.2, ..CAMERA }, 1.0);
+        assert!(game.message().is_none(), "neither is in the middle");
+        game.look(&scene(true), &CAMERA, 1.0);
+        assert!(game.message().is_none(), "it is behind a wall");
+        game.look(&open, &CAMERA, 1.0);
+        game.say("NEWS");
+        assert_eq!(game.message(), Some("NEWS"));
+    }
+
+    #[test]
+    fn the_view_follows_a_rocket_until_it_hits() {
+        let scene = scene(true);
+        let mut game = Game::new(1, 1);
+        game.player.ammo = [2000; 4];
+        let other = Orders { fire: [true, true] };
+        game.update(&scene, &[], &CAMERA, 0.0, other, 0.01);
+        assert!(game.followed().is_none(), "not asked for");
+        (0..200).for_each(|_| {
+            game.update(&scene, &[], &CAMERA, 0.0, Orders::default(), 0.05);
+        });
+        game.follows_shots = true;
+        game.update(&scene, &[], &CAMERA, 0.0, other, 0.001);
+        let place = game.followed().expect("it was just shot");
+        assert!(place[0] > 0.0 && place[1] < 0.0, "that of the right gun: {place:?}");
+        (0..200).for_each(|_| {
+            game.update(&scene, &[], &CAMERA, 0.0, Orders::default(), 0.05);
+        });
+        assert!(game.followed().is_none());
     }
 }

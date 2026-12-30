@@ -213,8 +213,10 @@ program: yellow to red) in four sizes, the largest first, for stars (0-23),
 groups of stars (24-47) and sectors (56-79). 48-51 is the ring around the place
 of the player, 52-55 the one around the chosen star, for all sizes.
 `JBOOM01`-`JBOOM10` is the flash of a jump. Colors are those of `SPACE.LIB`.
-The original shows one group at a time in a display; here all stars are on one
-page.
+80-83 are planets in two sizes and the rings around the chosen one, 84-86 the
+player's ship. `NAVD010` and `NAVD011` are the plane between what is near and
+far, `NAVD020` and `NAVD021` the map without anything, one for each display, and
+`NAVD060`-`NAVD063` its two buttons.
 
 ## Dialogue: `*.ROB` in `SPDIALOG.LIB`
 

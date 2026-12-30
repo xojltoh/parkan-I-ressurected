@@ -17,8 +17,12 @@ files of an original installation.
 
 ## Differences on foot
 
-- Shift runs; in the original it is a spyglass, and there is no running.
-- The view does not follow a rocket (X).
+- Shift is the spyglass of the original (`1002d3f6`, `1001ae20`), but whoever
+  walks runs with it, which the original does not know.
+- The view goes along with rockets (X) as the Russian manual says. In
+  `WALK3D.DLL` that is only left behind a switch for testing (`1000b375`).
+- Some levels have holes nobody can climb out of, and places for things nobody
+  can get to. Home leads back to the entrance, and nothing is put there.
 - The speed of climbing and lying down is a guess, as the original counts
   pictures. The heights are the original's.
 

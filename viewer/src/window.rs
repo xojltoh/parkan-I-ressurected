@@ -34,16 +34,17 @@ const MAX_HEIGHT: usize = 1100;
 /// More pictures would only keep the processor busy.
 const PICTURE_TIME: Duration = Duration::from_micros(16_600);
 
-pub const HELP: [&str; 15] = [
+pub const HELP: [&str; 16] = [
     "MOUSE: LOOK",
     "LEFT BUTTON: LASER     RIGHT BUTTON: OTHER GUN",
     "W A S D: MOVE",
     "SPACE: JUMP",
     "CTRL: LIE DOWN, STAND UP",
     "Q, INS: CLIMB A WALL",
-    "SHIFT: RUN",
+    "SHIFT: RUN, OR WHILE STANDING: SPYGLASS",
+    "X: FOLLOW ROCKETS WITH THE VIEW",
     "1 2 3, WHEEL: MACHINE GUN, CANNON, ROCKETS",
-    "4: AIM MARK",
+    "4: AIM MARK     HOME: STUCK, BACK TO THE ENTRANCE",
     "F8, F9: SAVE, LOAD",
     "H: HELMET",
     "M: MUSIC",
@@ -509,7 +510,8 @@ impl App {
             voyage.draw_space(&mut self.frame);
         } else {
             self.session.draw(&mut self.frame, light);
-            self.hud.draw(&mut self.frame, &self.session.game, &self.options);
+            let Session { game, glass, .. } = &self.session;
+            self.hud.draw(&mut self.frame, game, glass, &self.options);
             if self.paused {
                 self.hud.draw_progress(&mut self.frame, &self.session.game);
             }
@@ -583,6 +585,23 @@ impl App {
             KeyCode::Digit2 => self.session.game.choose_weapon(2),
             KeyCode::Digit3 => self.session.game.choose_weapon(3),
             KeyCode::Digit4 => self.set_options(|options| options.change(Line::AimMark)),
+            KeyCode::KeyX => {
+                let game = &mut self.session.game;
+                game.follows_shots = !game.follows_shots;
+                game.say(if game.follows_shots {
+                    "THE VIEW FOLLOWS ROCKETS AND BULLETS"
+                } else {
+                    "THE VIEW STAYS WITH YOU"
+                });
+            }
+            KeyCode::Home => {
+                let is_free = self.session.get_free();
+                self.session.game.say(if is_free {
+                    "BACK AT THE ENTRANCE"
+                } else {
+                    "NOT DURING A FIGHT"
+                });
+            }
             KeyCode::KeyF => self.session.toggle_flying(),
             KeyCode::ControlLeft | KeyCode::ControlRight => self.session.change_posture(),
             KeyCode::KeyH => self.set_options(|options| options.change(Line::View)),
@@ -629,7 +648,12 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Released, button, .. } => match button {
-                MouseButton::Left => self.firing[0] = false,
+                MouseButton::Left => {
+                    self.firing[0] = false;
+                    if let Some(voyage) = &mut self.voyage {
+                        voyage.release();
+                    }
+                }
                 MouseButton::Right => self.firing[1] = false,
                 _ => {}
             },

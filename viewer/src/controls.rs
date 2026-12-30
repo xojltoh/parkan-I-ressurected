@@ -6,6 +6,7 @@ use crate::display::Side;
 use crate::hud::{GREEN, SCREEN, fill, paint, paint_at, sprite, text, width};
 use crate::pages::Page;
 use crate::render::Frame;
+use crate::starchart::{MapOrder, Way};
 use anyhow::Result;
 use parkan_formats::archive::Archive;
 use parkan_formats::font::Font;
@@ -28,6 +29,7 @@ pub enum Order {
     Show(Page),
     /// The next thing or planet, or the one before.
     Turn(bool),
+    Map(MapOrder),
     /// Pays what the other ship asks for.
     Send,
     GoInside,
@@ -75,7 +77,7 @@ const BUTTONS: [Button; 18] = [
 const MENU: [(&str, Order); 6] = [
     ("CONNECTION", Order::Show(Page::Connection)),
     ("INVENTORY", Order::Show(Page::Hold)),
-    ("NAVIGATION", Order::Press(KeyCode::KeyM)),
+    ("NAVIGATION", Order::Show(Page::Map)),
     ("PLANETS", Order::Show(Page::Planet)),
     ("DAMAGE", Order::Show(Page::Damage)),
     ("TRACKING", Order::Show(Page::Tracking)),
@@ -104,6 +106,38 @@ const LAST_LINES: [Area; 2] = [[65, 422, 124, 453], [514, 422, 577, 453]];
 /// Halves that lead to the one before and the next one.
 const HALVES: [[Area; 2]; 2] =
     [[[22, 316, 100, 453], [101, 316, 176, 453]], [[467, 316, 537, 453], [538, 316, 616, 453]]];
+
+/// On the map: its four edges, the stars, and the buttons for other maps. The
+/// stars come after what lies above them.
+const MAP: [(&str, MapOrder); 7] = [
+    ("MAP LEVEL UP (NEEDS JUMPER)", MapOrder::Widen),
+    ("MAP LEVEL DOWN", MapOrder::Narrow),
+    ("TURN THE MAP", MapOrder::Turn(Way::Left)),
+    ("TURN THE MAP", MapOrder::Turn(Way::Up)),
+    ("TURN THE MAP", MapOrder::Turn(Way::Right)),
+    ("TURN THE MAP", MapOrder::Turn(Way::Down)),
+    ("", MapOrder::Pick),
+];
+const MAP_AREAS: [[Area; MAP.len()]; 2] = [
+    [
+        [8, 317, 45, 347],
+        [155, 426, 187, 456],
+        [8, 347, 41, 436],
+        [45, 317, 160, 337],
+        [160, 337, 187, 426],
+        [41, 436, 155, 456],
+        [41, 337, 160, 436],
+    ],
+    [
+        [594, 317, 633, 347],
+        [453, 426, 491, 456],
+        [453, 337, 479, 426],
+        [479, 317, 594, 337],
+        [599, 337, 633, 426],
+        [491, 436, 599, 456],
+        [479, 337, 599, 436],
+    ],
+];
 
 /// Left edges of the icons, the last ones to the right of the window.
 const ICONS: [usize; 8] = [44, 70, 96, 122, 148, 174, 200, 578];
@@ -150,6 +184,11 @@ fn buttons_of(side: Side, page: Page) -> Vec<Button> {
         Page::Connection => vec![send],
         Page::Hold => [send].into_iter().chain(halves).collect(),
         Page::Planet => halves.to_vec(),
+        Page::Map => {
+            let places = MAP_AREAS[side as usize].into_iter().zip(MAP);
+            places.map(|(area, (words, order))| (area, words, Order::Map(order))).collect()
+        }
+        Page::Star => vec![(last, "JUMP TO MARKED STAR", Order::Map(MapOrder::Jump))],
         Page::Damage | Page::Tracking => Vec::new(),
     }
 }
@@ -259,6 +298,8 @@ impl Controls {
 pub fn hint(frame: &mut Frame, font: &Font, at: [usize; 2], pages: [Page; 2]) {
     let button = buttons(pages).find(|&(area, ..)| holds(area, at));
     let (top, words) = match button {
+        // What it is stands there already.
+        Some((_, "", _)) => return,
         Some((area, words, _)) => (area[1], words),
         None if holds(GAUGE, at) => (at[1], "THE SPEED OF PARKAN"),
         None if holds(WINDOW, at) => (at[1], "CLICK TO STEER"),
@@ -294,6 +335,11 @@ mod tests {
         assert_eq!(order([580, 373], menus), None, "between two entries");
         assert_eq!(order([580, 350], menus), Some(Order::Show(Page::Connection)));
         assert_eq!(order([90, 440], [Page::Damage; 2]), None);
+        let pages = [Page::Map, Page::Star];
+        assert_eq!(order([20, 330], pages), Some(Order::Map(MapOrder::Widen)));
+        assert_eq!(order([100, 390], pages), Some(Order::Map(MapOrder::Pick)));
+        assert_eq!(order([20, 390], pages), Some(Order::Map(MapOrder::Turn(Way::Left))));
+        assert_eq!(order([540, 440], pages), Some(Order::Map(MapOrder::Jump)));
     }
 
     #[test]
@@ -335,9 +381,10 @@ mod tests {
     #[test]
     fn hints_are_translated() {
         let others = ["THE SPEED OF PARKAN", "CLICK TO STEER"];
-        let pages = [[Page::Menu, Page::Hold], [Page::Connection, Page::Planet]];
+        let pages =
+            [[Page::Menu, Page::Hold], [Page::Connection, Page::Planet], [Page::Map, Page::Star]];
         let words = pages.into_iter().flat_map(buttons).map(|(_, words, _)| words);
-        for words in words.chain(others) {
+        for words in words.chain(others).filter(|words| !words.is_empty()) {
             assert!(crate::russian::has(words), "{words}");
         }
     }

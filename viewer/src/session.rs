@@ -8,6 +8,7 @@ use crate::passage::Passage;
 use crate::render::{Camera, Frame, Part, Point, dot, subtract};
 use crate::save::Save;
 use crate::scene::{Scene, Threshold};
+use crate::spyglass::Spyglass;
 use crate::walk::{EYE_HEIGHT, Up, Walker, room_at};
 use anyhow::{Context, Result, ensure};
 use parkan_formats::world::{Link, World};
@@ -48,10 +49,13 @@ pub struct Session {
     /// Whether weapons are those of an earlier visit in the space game.
     has_visited: bool,
     entrance: Point,
+    /// Where the player came into this level.
+    way_in: Camera,
     /// Seconds played.
     time: f32,
     /// Whether the level is new since `take_arrival`.
     arrived: bool,
+    pub glass: Spyglass,
 }
 
 /// What the player wants to do. Directions are from -1 to 1.
@@ -61,6 +65,7 @@ pub struct Controls {
     pub aside: f32,
     /// Jumps when on foot.
     pub up: f32,
+    /// Whoever stands looks through the spyglass instead.
     pub fast: bool,
     /// Ahead, and up the walls there.
     pub climb: bool,
@@ -155,8 +160,10 @@ impl Session {
             first: first.to_owned(),
             has_visited: false,
             entrance: camera.position,
+            way_in: camera,
             time: 0.0,
             arrived: true,
+            glass: Spyglass::default(),
         };
         session.populate()?;
         Ok(session)
@@ -244,7 +251,9 @@ impl Session {
             Some(station) => self.library.survey(&station.world, stay.works)?,
             None => Extent { levels: 1, with_robots: 1, with_items: 1, ..Extent::default() },
         };
+        let follows_shots = self.game.follows_shots;
         self.game = Game::visit(seed(), extent, stay, relation, player);
+        self.game.follows_shots = follows_shots;
         self.has_visited = true;
         self.open_level(level)?;
         self.entrance = self.camera.position;
@@ -345,6 +354,7 @@ impl Session {
     fn open_level(&mut self, level: usize) -> Result<()> {
         (self.scene, self.camera) = self.library.load(&self.names[level], self.game.works())?;
         self.level = level;
+        self.way_in = self.camera;
         self.passages.clear();
         self.walker = self.walker.as_ref().map(|_| Walker::new(&self.camera));
         self.arrived = true;
@@ -382,6 +392,9 @@ impl Session {
         };
         (self.station, self.game) = (station, save.game);
         self.open_level(level)?;
+        // Only the first level of a station has a start of its own.
+        let gate = self.scene.gates.first().filter(|_| self.zone_number() > 0);
+        self.way_in = gate.and_then(|gate| self.scene.arrival(gate.number)).unwrap_or(self.way_in);
         (self.camera, self.walker) = (save.camera, save.walker);
         self.entrance = save.entrance.unwrap_or(self.camera.position);
         self.has_visited = save.voyage.is_some();
@@ -406,6 +419,17 @@ impl Session {
         }
     }
 
+    /// Whoever fell into a hole nobody can climb out of goes back to where the
+    /// level was entered. The original has such holes, and no way out.
+    pub fn get_free(&mut self) -> bool {
+        if self.game.is_over() || self.game.is_fighting() {
+            return false;
+        }
+        self.camera = self.way_in;
+        self.walker = self.walker.as_ref().map(|_| Walker::new(&self.camera));
+        true
+    }
+
     pub fn toggle_flying(&mut self) {
         self.walker = match self.walker {
             Some(_) => None,
@@ -416,13 +440,21 @@ impl Session {
     /// Turns the view to the left and up, in radians.
     pub fn turn(&mut self, left: f32, up: f32) {
         if !self.game.is_over() {
-            self.camera.yaw += left;
-            self.camera.pitch = (self.camera.pitch + up).clamp(-1.5, 1.5);
+            let zoom = self.glass.zoom();
+            self.camera.yaw += left / zoom;
+            self.camera.pitch = (self.camera.pitch + up / zoom).clamp(-1.5, 1.5);
         }
     }
 
     pub fn advance(&mut self, controls: Controls, seconds: f32) -> Result<()> {
         self.time += seconds;
+        let walks = controls.ahead != 0.0 || controls.aside != 0.0 || controls.climb;
+        self.glass.advance(controls.fast && !self.game.is_over(), walks, seconds);
+        let controls = if self.glass.is_used() {
+            Controls { fire: controls.fire, ..Controls::default() }
+        } else {
+            controls
+        };
         if !self.game.is_over() {
             self.work_movers(seconds);
             self.find_passages()?;
@@ -445,6 +477,7 @@ impl Session {
         let orders = Orders { fire: controls.fire };
         let feet = self.feet();
         self.game.update(&self.scene, &self.passages, &self.camera, feet, orders, seconds);
+        self.game.look(&self.scene, &self.camera, self.glass.zoom());
         self.scene.break_lamps(self.game.broken_lamps());
         for passage in &mut self.passages {
             passage.scene.break_lamps(self.game.broken_lamps_in(&passage.level));
@@ -599,6 +632,7 @@ impl Session {
         old.threshold = None;
         let (scene, back) = passage.reverse(old, zone, left);
         self.scene = scene;
+        self.way_in = self.scene.arrival(back.gate).unwrap_or(self.camera);
         self.passages = vec![back];
         self.arrived = true;
         Ok(())
@@ -606,22 +640,25 @@ impl Session {
 
     /// Nothing is drawn darker than `min_light`.
     pub fn draw(&self, frame: &mut Frame, min_light: f32) {
+        frame.zoom = self.glass.zoom();
+        let position = self.game.followed().unwrap_or(self.camera.position);
+        let eye = Camera { position, ..self.camera };
         let part = |scene, passage: Option<&Passage>, camera: Camera, opening| {
             let actors = self.game.actors(&self.assets, passage, &camera, self.time);
             Part { scene, actors, camera, opening }
         };
-        let mut parts = vec![part(&self.scene, None, self.camera, None)];
+        let mut parts = vec![part(&self.scene, None, eye, None)];
         // The nearest gate last, as it may be before another one.
         let away = |passage: &&Passage| {
             let gate = self.scene.gate(passage.gate);
-            gate.map_or(f32::INFINITY, |gate| gate.ahead(self.camera.position).abs())
+            gate.map_or(f32::INFINITY, |gate| gate.ahead(eye.position).abs())
         };
         let mut passages: Vec<_> = self.passages.iter().collect();
         passages.sort_by(|a, b| away(b).total_cmp(&away(a)));
         for passage in passages {
             let Some(gate) = passage.far_gate() else { continue };
             let (door, open) = passage.scene.door(passage.back).unzip();
-            let camera = passage.camera(&self.camera);
+            let camera = passage.camera(&eye);
             // Leaves are on both sides, but there is only one door that rises.
             let door = door.filter(|_| !gate.double);
             let opening = Some((gate.opening(open.unwrap_or(1.0)), door));

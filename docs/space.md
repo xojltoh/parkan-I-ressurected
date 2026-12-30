@@ -79,9 +79,9 @@ second map (`STARSEC1.DBN`) with the base Argus.
 - Things are used up: two of the three parts when the Wanderer is found, the
   weaker guns by a better one (`421060`), the key by the jump to the teleport.
 
-Different from the original: the news of the teleport comes after the fight
-with Hegemount, not on landing, and news aboard ships counts when the player
-comes aboard, not when the computer is read.
+Whoever lands at Hegemount reads there where the teleport is (`416aff`).
+Different from the original: news aboard ships counts when the player comes
+aboard, not when the computer is read.
 
 ## Meetings (`421220`)
 

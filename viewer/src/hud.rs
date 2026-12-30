@@ -5,6 +5,7 @@ use crate::library::{Library, open_archive};
 use crate::options::Options;
 use crate::render::Frame;
 use crate::russian::shown;
+use crate::spyglass::Spyglass;
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
 use parkan_formats::font::{Font, encode};
@@ -91,7 +92,7 @@ impl Hud {
         })
     }
 
-    pub fn draw(&self, frame: &mut Frame, game: &Game, options: &Options) {
+    pub fn draw(&self, frame: &mut Frame, game: &Game, glass: &Spyglass, options: &Options) {
         redden(frame, game.player.pain);
         if options.helmet {
             self.draw_helmet(frame, &game.player);
@@ -106,6 +107,7 @@ impl Hud {
         } else {
             self.draw_bars(frame, &game.player);
         }
+        glass.draw(frame, &self.small);
         if let Some(message) = game.message() {
             centered(frame, &self.small, 48, GREEN, message);
         }
@@ -316,7 +318,7 @@ pub fn fill(frame: &mut Frame, [x, y]: [usize; 2], color: u32) {
     }
 }
 
-fn area(frame: &mut Frame, [left, top]: [usize; 2], [width, height]: [usize; 2], color: u32) {
+pub fn area(frame: &mut Frame, [left, top]: [usize; 2], [width, height]: [usize; 2], color: u32) {
     for y in top..(top + height).min(SCREEN[1]) {
         for x in left..(left + width).min(SCREEN[0]) {
             fill(frame, [x, y], color);

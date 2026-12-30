@@ -269,19 +269,20 @@ fn space_is_seen() -> Result<()> {
     use crate::face::Speaker;
     use crate::pages::{Displays, Page};
     use crate::sky::Sky;
+    use parkan_space::campaign::Campaign;
     use parkan_space::contact::Mood;
     use parkan_space::flight::{BodyKind, Event, Flight, Target};
-    use parkan_space::random::Random;
     use parkan_space::vector::{Frame as Axes, add, scale, unit};
 
     let folder = std::env::var_os("PARKAN").context("PARKAN is not set")?;
     let game = Path::new(&folder);
-    let mut map = parkan_space::galaxy::create(&mut Random::new(5));
-    let mut flight = Flight::new(&mut map, 5);
+    let mut campaign = Campaign::new(5, Vec::new());
+    let (map, mut flight) = (campaign.map.clone(), campaign.flight.clone());
     let mut sky = Sky::open(game)?;
     let mut cockpit = Cockpit::open(game, &Library::open(game)?, sky.palette())?;
     sky.enter(&map, &flight)?;
     let mut frame = Frame::new(960, 720);
+    let stars = crate::starchart::Stars::open(game, sky.palette())?;
     let mut look =
         |name: &str, sky: &Sky, flight: &Flight, shown: ([Page; 2], u8)| -> Result<usize> {
             sky.draw(&mut frame, flight, false);
@@ -295,7 +296,9 @@ fn space_is_seen() -> Result<()> {
             }
             (0..ticks).for_each(|_| displays.advance(|_| true));
             let speaker = Speaker::new((flight.tick % 8) as u8, Mood::Calm, None);
-            cockpit.draw(&mut frame, &map, flight, &displays, Some(&speaker));
+            campaign.flight = flight.clone();
+            let chart = crate::starchart::Chart::new(&campaign);
+            cockpit.draw(&mut frame, &campaign, &displays, Some(&speaker), (&chart, &stars));
             cockpit.say(&mut frame, &[name]);
             if flight.player.is_dead() {
                 cockpit.dead(&mut frame);
@@ -622,10 +625,14 @@ fn the_space_game_can_be_played() -> Result<()> {
         voyage.draw_space(&mut frame);
         picture(&format!("space-{step}"), &frame)?;
         voyage.press(&mut session, KeyCode::KeyM)?;
-        voyage.press(&mut session, KeyCode::ArrowRight)?;
-        voyage.draw_page(&mut frame, &session);
+        voyage.click_right();
+        for _ in 0..5 {
+            voyage.advance(&mut session, &keys, 0.16)?;
+        }
+        voyage.draw_space(&mut frame);
         picture(&format!("map-{step}"), &frame)?;
-        voyage.press(&mut session, KeyCode::Escape)?;
+        ensure!(voyage.displays.find(crate::pages::Page::Map).is_some(), "no map");
+        voyage.press(&mut session, KeyCode::F7)?;
         let campaign = &mut voyage.state.campaign;
         campaign.flight.player.items[FUEL] = 100_000;
         campaign.flight.player.items[parkan_space::campaign::SMALL_JUMPER] = 1;
@@ -768,7 +775,12 @@ fn the_helmet_shows_how_the_player_is() -> Result<()> {
         session.game.choose_weapon(i + 1);
         for helmet in [true, false] {
             session.draw(&mut frame, 0.0);
-            hud.draw(&mut frame, &session.game, &Options { helmet, ..Options::default() });
+            hud.draw(
+                &mut frame,
+                &session.game,
+                &session.glass,
+                &Options { helmet, ..Options::default() },
+            );
             picture(&format!("helmet-{i}-{helmet}"), &frame)?;
             ensure!(!seen.contains(&frame.pixels), "{i} {helmet} looks like another one");
             seen.push(frame.pixels.clone());
@@ -958,39 +970,76 @@ fn robots_speak() -> Result<()> {
     anyhow::bail!("nobody speaks")
 }
 
-/// The first click on the map chooses a star, the second one jumps there.
+/// The map is on a display: clicks turn it, show more or less of it, choose a
+/// star, and jump there.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn the_mouse_jumps_to_a_star() -> Result<()> {
+    use crate::pages::Page;
     use parkan_space::flight::FUEL;
 
     let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
     let mut session = Session::open(&game, "LAB1")?;
     let mut voyage = Voyage::open(&game, &session)?;
     let mut frame = Frame::new(640, 480);
+    let mut wait = |voyage: &mut Voyage, session: &mut Session, name: &str| -> Result<()> {
+        for _ in 0..12 {
+            voyage.advance(session, &HashSet::new(), 0.08)?;
+            voyage.films.stop();
+        }
+        voyage.draw_space(&mut frame);
+        picture(name, &frame)
+    };
+    voyage.press(&mut session, KeyCode::F3)?;
+    wait(&mut voyage, &mut session, "map-planets")?;
+    ensure!(voyage.displays.pages() == [Page::Map, Page::Planet]);
+    let click = |voyage: &mut Voyage, session: &mut Session, at| {
+        voyage.point(at);
+        voyage.click(session)
+    };
+    click(&mut voyage, &mut session, [20, 330])?;
+    ensure!(voyage.displays.pages() == [Page::Map, Page::Planet], "there is no jumper yet");
     let campaign = &mut voyage.state.campaign;
     campaign.flight.player.items[FUEL] = 100_000;
     campaign.flight.player.items[parkan_space::campaign::SMALL_JUMPER] = 1;
     let here = campaign.flight.system;
-    voyage.press(&mut session, KeyCode::KeyM)?;
-    // Some place near the middle has a star that is not this one.
-    let places = (100..500).step_by(20).flat_map(|x| (60..350).step_by(20).map(move |y| [x, y]));
-    for place in places {
-        voyage.point(place);
-        voyage.click(&mut session)?;
-        ensure!(voyage.state.campaign.flight.system == here || !voyage.has_page());
-        voyage.draw_page(&mut frame, &session);
-        voyage.click(&mut session)?;
-        if voyage.state.campaign.flight.system != here {
-            break;
-        }
-        // A click where one is closes the map.
-        if !voyage.has_page() {
-            voyage.press(&mut session, KeyCode::KeyM)?;
-        }
+    for name in ["map-stars", "map-groups", "map-sectors"] {
+        click(&mut voyage, &mut session, [20, 330])?;
+        voyage.point([100, 390]);
+        wait(&mut voyage, &mut session, name)?;
+        ensure!(voyage.displays.pages() == [Page::Map, Page::Star]);
     }
-    picture("map-mouse", &frame)?;
-    ensure!(voyage.state.campaign.flight.system != here && !voyage.has_page(), "no jump");
+    // Another sector, a group there, and a star of that.
+    let mut choose = |voyage: &mut Voyage, session: &mut Session, name: &str| -> Result<()> {
+        let before = voyage.chart_star();
+        let places = (349..434).step_by(5).flat_map(|y| (47..154).step_by(5).map(move |x| [x, y]));
+        for place in places {
+            click(voyage, session, place)?;
+            if voyage.chart_star() != before {
+                return wait(voyage, session, name);
+            }
+        }
+        anyhow::bail!("nothing else to choose: {name}")
+    };
+    choose(&mut voyage, &mut session, "map-other-sector")?;
+    for name in ["map-other-group", "map-other-star"] {
+        voyage.point([170, 440]);
+        voyage.click(&mut session)?;
+        choose(&mut voyage, &mut session, name)?;
+    }
+    // While the button is held.
+    voyage.point([20, 390]);
+    voyage.click(&mut session)?;
+    for _ in 0..6 {
+        voyage.advance(&mut session, &HashSet::new(), 0.04)?;
+    }
+    voyage.release();
+    let star = voyage.chart_star();
+    voyage.point([540, 440]);
+    voyage.click(&mut session)?;
+    let system = voyage.state.campaign.flight.system;
+    ensure!(system == star && system != here, "no jump to {star}");
+    let mut frame = Frame::new(640, 480);
     for step in 0..9 {
         voyage.advance(&mut session, &HashSet::new(), 0.08)?;
         voyage.films.stop();
@@ -999,6 +1048,67 @@ fn the_mouse_jumps_to_a_star() -> Result<()> {
             picture(&format!("jump-{step}"), &frame)?;
         }
     }
+    Ok(())
+}
+
+/// Shift is the spyglass of those who stand, and speed for those who walk; the
+/// view goes along with a shot; and whoever is stuck gets back to the entrance.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_view_is_near_and_follows_shots() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    session.game.remove_robots();
+    let hud = crate::hud::Hud::open(&game, &session.library)?;
+    let mut frame = Frame::new(640, 480);
+    let start = session.camera;
+    // The view may still settle by a hair.
+    let is_at_start = |session: &Session| {
+        let [x, y, z] = subtract(session.camera.position, start.position);
+        x.hypot(y).hypot(z) < 5.0
+    };
+    let looks = Controls { fast: true, ahead: 0.0, ..Controls::default() };
+    let mut show = |session: &Session, name: &str| {
+        session.draw(&mut frame, 0.3);
+        hud.draw(&mut frame, &session.game, &session.glass, &Options::default());
+        picture(name, &frame)
+    };
+    for step in 0..40 {
+        session.advance(looks, 0.05)?;
+        if step == 7 || step == 39 {
+            show(&session, &format!("spyglass-{step}"))?;
+        }
+    }
+    ensure!(session.glass.zoom() > 4.0 && is_at_start(&session));
+    session.advance(Controls { ahead: 1.0, ..looks }, 0.05)?;
+    ensure!(is_at_start(&session), "nobody walks with it");
+    for _ in 0..20 {
+        session.advance(Controls { ahead: 1.0, ..Controls::default() }, 0.05)?;
+        session.advance(Controls { ahead: 1.0, ..looks }, 0.05)?;
+    }
+    ensure!(session.glass.zoom() < 1.01 && !is_at_start(&session));
+
+    session.game.follows_shots = true;
+    session.advance(Controls { fire: [false, true], ..Controls::default() }, 0.01)?;
+    ensure!(session.game.followed().is_some(), "nothing was shot");
+    show(&session, "with-the-shot")?;
+    ensure!(session.get_free() && is_at_start(&session));
+    Ok(())
+}
+
+/// What happens on landing is told there, and not when back in space.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn old_messages_do_not_come_back() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    voyage.say("PICKED UP: 27 FUEL");
+    voyage.state.campaign.messages.push("NEWS".to_owned());
+    let stay = voyage.state.campaign.go_inside();
+    voyage.go_aboard(&mut session, stay)?;
+    ensure!(session.game.message() == Some("NEWS"), "{:?}", session.game.message());
+    ensure!(voyage.message_count() == 0 && voyage.state.campaign.messages.is_empty());
     Ok(())
 }
 

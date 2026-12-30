@@ -35,6 +35,7 @@ mod session;
 mod sky;
 mod sound;
 mod speech;
+mod spyglass;
 mod starchart;
 mod terminal;
 mod voyage;
@@ -59,11 +60,13 @@ or a station such as LAB1; its levels are joined by their outer doors.
 Mouse, W A S D   look and move     Left, right button   laser, other gun
 Space            jump              1 2 3, wheel         other gun
 Shift            faster            4                    aim mark
+Shift, standing  spyglass          X                    follow rockets
 Ctrl             lie down, stand up               Q, Ins   climb a wall
 Escape           menu, options, quit
 H                helmet            M                    music
 F5, F9           save, load        L                    full brightness
 F                fly or walk       Space, C             fly up, down
+Home             stuck: back to where the level was entered
 Page Up, Down    other level, as a new game";
 
 fn main() -> Result<()> {

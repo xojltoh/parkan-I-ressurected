@@ -33,14 +33,8 @@ const REACH: f32 = 1500.0 + SQUARE / 2.0;
 /// The stations of the story, and one planet.
 const STORY: &str = "JUMPER PRICH TIME STATION TELE ARGUS LAB1";
 
-/// Places for supplies that lifts and beams stand in, and pockets that are left
-/// only by loading a game.
-const KNOWN: [&str; 13] = [
-    "034n: no way to Item",
-    "zh_z5: no way to Item",
-    "031: no way to Item",
-    "zone_42: no way to Item",
-    "zone_45: no way to Item",
+/// Pockets that are left only with the key for that (`Session::get_free`).
+const KNOWN: [&str; 8] = [
     " 031: 55 places without",
     " 031b: 4 places without",
     " mine011: 8 places without",

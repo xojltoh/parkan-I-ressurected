@@ -25,6 +25,10 @@ pub enum Page {
     Damage,
     /// The ship that is the target.
     Tracking,
+    /// Stars, or the planets here.
+    Map,
+    /// What is known about the star chosen on the map.
+    Star,
 }
 
 /// A page that is still opening, over the one before.
@@ -137,6 +141,13 @@ impl Displays {
         self.show(side, page)
     }
 
+    /// Shows the map on the display that has the keys, and what belongs to it
+    /// on the other one.
+    pub fn show_map(&mut self, is_near: bool) {
+        self.show(self.active, Page::Map);
+        self.show(self.active.other(), if is_near { Page::Planet } else { Page::Star });
+    }
+
     /// Another ship is on the line, on the display that has the keys.
     pub fn connect(&mut self) -> bool {
         if let Some(side) = self.find(Page::Connection) {
@@ -147,6 +158,12 @@ impl Displays {
 
     /// Lets a tick pass.
     pub fn advance(&mut self, has_content: impl Fn(Page) -> bool) {
+        // Without the map nobody knows which star it is about.
+        if let Some(side) = self.find(Page::Star)
+            && self.page(side.other()) != Page::Map
+        {
+            self.show(side, Page::Menu);
+        }
         for side in Side::BOTH {
             let shown = &mut self.shown[side as usize];
             if let Some(opening) = &mut shown.opening {
@@ -235,6 +252,22 @@ mod tests {
         displays.show(Side::Right, Page::Damage);
         (0..=PATIENCE).for_each(|_| displays.advance(|page| page != Page::Tracking));
         assert_eq!(displays.pages(), [Page::Menu, Page::Damage]);
+    }
+
+    #[test]
+    fn the_map_takes_both_displays() {
+        let mut displays = settled();
+        displays.active = Side::Right;
+        displays.show_map(false);
+        assert_eq!(displays.pages(), [Page::Star, Page::Map]);
+        displays.show_map(true);
+        assert_eq!(displays.pages(), [Page::Planet, Page::Map]);
+        displays.show_map(false);
+        displays.advance(|_| true);
+        assert_eq!(displays.pages(), [Page::Star, Page::Map]);
+        displays.show(Side::Right, Page::Hold);
+        displays.advance(|_| true);
+        assert_eq!(displays.pages(), [Page::Menu, Page::Hold]);
     }
 
     #[test]

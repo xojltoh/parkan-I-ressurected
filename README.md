@@ -32,7 +32,9 @@ which leads to the jumper, and that to other stars (M). Fuel is money. In a
 fight, shoot at the amber mark: that is where the target will be.
 Everything in the cockpit can also be clicked: the right button frees the mouse,
 and a click in the window steers again. The menu of the left display leads
-inside your own ship, too.
+inside your own ship, too. The map is on a display as well: its edges turn it, its
+two buttons show more or less of it, and the other display tells about the chosen
+star and has the button for the jump.
 
 | In space | | | |
 |---|---|---|---|
@@ -50,11 +52,12 @@ inside your own ship, too.
 | On foot | | | |
 |---|---|---|---|
 | Mouse, W A S D | look, move | Left button | laser |
-| Space, Shift | jump, run | Right button | other gun |
+| Space, Shift | jump, run (standing: spyglass) | Right button | other gun |
 | Ctrl | lie down, stand up | F5, F9 | save, load |
 | Q, Ins | climb a wall | M | music |
 | E | computer | 1 2 3, wheel | machine gun, cannon, rockets |
 | H, L | helmet, brightness | 4 | aim mark |
+| X | view goes along with rockets | Home | when stuck: back to the entrance |
 
 To take off again, walk through the small door into the cockpit of your ship, or
 use its computer. The panel with the red

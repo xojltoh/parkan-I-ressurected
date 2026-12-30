@@ -35,6 +35,16 @@ const SPRITES: [(RangeInclusive<i16>, f32, &[&str]); 4] = [
     (32..=32, 256.0, &["TREE20.NGB"]),
     (33..=33, 256.0, &["TREE30.NGB"]),
 ];
+/// Places for things that nobody can get to (found by `explore.rs`). What is
+/// put there would be lost.
+const OUT_OF_REACH: [(&str, [f32; 2]); 6] = [
+    ("034N", [3242.0, 298.0]),
+    ("ZH_Z5", [-4927.0, 4339.0]),
+    ("031", [1916.0, 4404.0]),
+    ("031", [2070.0, 5402.0]),
+    ("ZONE_42", [1951.0, 736.0]),
+    ("ZONE_45", [-3202.0, -608.0]),
+];
 const LAMPS: RangeInclusive<i16> = 300..=304;
 const LAMP_SIZE: f32 = 64.0;
 const LAMP_PICTURES: [&str; 4] = ["LUSTRE1.NGB", "LUSTRE2.NGB", "LUSTRE3.NGB", "LUSTRE4.NGB"];
@@ -122,7 +132,12 @@ impl Library {
             Some(entry) => Lighting::parse(&self.levels.read(entry)?).with_context(|| file)?,
             None => Lighting::default(),
         };
-        let scene = self.build(&level, &lighting)?;
+        let mut scene = self.build(&level, &lighting)?;
+        scene.places.items.retain(|[x, y, _]| {
+            let is_lost = |place: [f32; 2]| (x - place[0]).hypot(y - place[1]) < 2.0;
+            let lost = OUT_OF_REACH.iter().filter(|(level, _)| level.eq_ignore_ascii_case(name));
+            !lost.into_iter().any(|&(_, place)| is_lost(place))
+        });
         let camera = start(&level, &scene);
         Ok((scene, camera))
     }

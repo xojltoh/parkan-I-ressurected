@@ -29,7 +29,7 @@ also run the tests that need an original installation:
 - `window.rs` window, keys, sound; `session.rs` the game being played, without
   a window; `save.rs` the file
 - `voyage.rs` the space game: keys, computers, going aboard and back;
-  `starchart.rs` the star map; `sky.rs`, `cockpit.rs`,
+  `starchart.rs` the star map on a display; `sky.rs`, `cockpit.rs`,
   `display.rs` what is seen in space;
   `controls.rs` what can be clicked in the cockpit, `voyage/mouse.rs` clicks
 - `pages.rs` what the two displays of the cockpit show, and how pages open
@@ -42,6 +42,7 @@ also run the tests that need an original installation:
 - `library.rs` archives and loading levels; `scene.rs` a level ready to draw;
   `light.rs` light on walls and floors; `render.rs` drawing
 - `passage.rs` the level behind an open gate, seen and shot into from here
+- `spyglass.rs` how near things seem on foot
 - `walk.rs` collision, lying, climbing; `movers.rs` doors and lifts
 - `rooms.rs` rooms of a level that are in the same place; `works.rs` the shafts
   and shops of a planet, and closing what it lacks

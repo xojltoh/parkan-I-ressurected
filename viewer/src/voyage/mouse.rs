@@ -53,6 +53,9 @@ impl Voyage {
             self.is_pointing = true;
             self.displays.is_open = false;
             self.mouse = [0.0; 2];
+            if self.displays.page(self.displays.active) == pages::Page::Map {
+                return;
+            }
         } else if let Some(side) = display {
             self.displays.active = side;
         } else {
@@ -62,18 +65,12 @@ impl Voyage {
         self.show(pages::Page::Menu);
     }
 
+    /// The left button is not held any more.
+    pub fn release(&mut self) {
+        self.chart.stop();
+    }
+
     pub fn click(&mut self, session: &mut Session) -> Result<()> {
-        if let (Some(Page::Chart(chart)), Some(mouse)) = (&mut self.page, self.pointer) {
-            // The first click chooses a star, the second one jumps.
-            return match chart.at(mouse) {
-                Some(star) if star == chart.cursor => self.jump(star),
-                Some(star) => {
-                    chart.cursor = star;
-                    Ok(())
-                }
-                None => Ok(()),
-            };
-        }
         if let Some(Page::Computer(computer)) = &self.page {
             let content = self.content(computer, session);
             return match self.terminal.action(&computer.place, &content) {
@@ -107,6 +104,7 @@ impl Voyage {
             Order::Speed(bar) => player.throttle = controls::throttle(bar, player),
             Order::Show(page) => self.show(page),
             Order::Turn(is_forward) => self.turn_page(is_forward),
+            Order::Map(order) => return self.use_map(order),
             Order::Send => {
                 if self.may_send() {
                     self.press_in_space(KeyCode::KeyC);

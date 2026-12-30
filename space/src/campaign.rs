@@ -386,10 +386,18 @@ impl Campaign {
         };
         let step = if is_forward { 1 } else { bodies.len() - 1 };
         let next = (1..=bodies.len()).map(|i| (current + i * step) % bodies.len()).find(is_planet);
-        self.flight.player.planet = next;
-        self.flight.player.target = next.map(crate::flight::Target::Body);
-        if self.flight.player.autopilot {
-            self.flight.player.course = self.flight.player.target;
+        if let Some(next) = next {
+            self.head_for(next);
+        }
+    }
+
+    /// Makes a planet or moon of this system the target.
+    pub fn head_for(&mut self, body: usize) {
+        let player = &mut self.flight.player;
+        player.planet = Some(body);
+        player.target = Some(crate::flight::Target::Body(body));
+        if player.autopilot {
+            player.course = player.target;
         }
     }
 
