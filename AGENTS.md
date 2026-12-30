@@ -1,7 +1,7 @@
 # Parkan resurrected
 
 *Parkan: The Imperial Chronicles* (GOG 2.0.0.6) as native programs in Rust.
-Wine is not an option. Four crates:
+Wine is not an option. Five crates:
 
 - `formats`: readers for the game's data files, for the native engine,
   and the inspection tool `parkan-data`. See `docs/formats.md`, `docs/roadmap.md`.
@@ -9,6 +9,8 @@ Wine is not an option. Four crates:
   See `docs/space.md`.
 - `viewer`: the game, with a software renderer; `--shot` saves a
   picture of a level, for checking changes without a window.
+- `starter`: the program players start, `parkan`: a window with news, the game to
+  play, and updates by itself. See `docs/releasing.md`.
 - `launcher`: keeps several locales in one game folder; starts the original
   game on Windows only.
 
@@ -68,6 +70,15 @@ and finds what cannot be reached;
 - `contact.rs` talking to ships; `mission.rs`; `story.rs`; `script.rs` meetings
 - `visit.rs` what is aboard, trade, and consequences
 - `tests.rs` flights, `journey.rs` whole games
+
+## Code map (`starter/src`)
+
+- `main.rs` hands over to the newest installed version; `ui.rs` the window
+- `release.rs` GitHub's releases and checksums; `update.rs` looks for them in the
+  background; `install.rs` puts a version beside the others
+- `notes.rs` notes of releases as text; `settings.rs` games and language
+- `play.rs` starts the game or a newer launcher; `picture.rs` the window as a
+  picture for tests (`PICTURES=folder`)
 
 ## Code map (`launcher/src`)
 

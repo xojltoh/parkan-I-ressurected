@@ -5,10 +5,33 @@ The game runs natively on macOS, Linux and Windows: flying from star to star,
 trade, missions and the story, and fighting through stations and ships on
 foot. What still differs from the original is in [the roadmap](docs/roadmap.md).
 
-## Launcher
+## Download
 
-Combines installed GOG versions in different languages into one folder and
-switches between them instantly. It starts the original game on Windows.
+Take the package for your system from the
+[releases](https://github.com/xojltoh/parkan-I-ressurected/releases), unpack
+it, and start `Parkan`:
+
+| System | Package |
+|---|---|
+| Windows 10, 11 | `parkan-windows-x86_64.zip` |
+| macOS, Apple silicon | `parkan-macos-aarch64.zip` |
+| macOS, Intel | `parkan-macos-x86_64.zip` |
+| Linux | `parkan-linux-x86_64.zip` |
+
+It finds the original game in the usual folders, or asks for its folder. New
+versions come by themselves, and the window tells what is new in them. They go
+to your own data folder, beside your saves; what you unpacked stays as it is.
+Without a network you play the version you have.
+
+The programs are not signed by a known company. The first time, macOS wants to
+be asked in System Settings, Privacy & Security ("Open Anyway"), and Windows
+with "More info", "Run anyway".
+
+## Languages of the original
+
+`parkan-launcher` works on the command line. It combines installed GOG versions
+in different languages into one folder and switches between them instantly. It
+starts the original game on Windows.
 
     cargo build --release
 

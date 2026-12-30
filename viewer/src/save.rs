@@ -6,9 +6,10 @@ use crate::render::{Camera, Point};
 use crate::voyage::State;
 use crate::walk::Walker;
 use anyhow::{Context, Result, ensure};
+pub use parkan_formats::installation::user_folder as folder;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
-use std::{env, fs, io};
+use std::path::Path;
+use std::{fs, io};
 
 const VERSION: u32 = 2;
 /// As many as in the original.
@@ -87,22 +88,6 @@ impl Save {
             None => format!("LEVEL {}", self.level),
         }
     }
-}
-
-/// Where programs keep the user's files on this system.
-pub fn folder() -> Result<PathBuf> {
-    let variable = |name| env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-    let home = || variable("HOME").context("HOME is not set");
-    let base = if cfg!(windows) {
-        variable("APPDATA").context("APPDATA is not set")?
-    } else if cfg!(target_os = "macos") {
-        home()?.join("Library/Application Support")
-    } else if let Some(data) = variable("XDG_DATA_HOME") {
-        data
-    } else {
-        home()?.join(".local/share")
-    };
-    Ok(base.join("parkan-resurrected"))
 }
 
 #[cfg(test)]

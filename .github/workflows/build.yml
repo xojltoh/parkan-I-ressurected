@@ -36,15 +36,15 @@ jobs:
       # Those that need an original installation are ignored.
       - run: cargo test
       - run: cargo build --release
-      # The license has to come with the programs.
-      - run: cp LICENSE target/release/
+      - run: python tools/package.py
+        if: runner.os == 'Windows'
+      - run: python3 tools/package.py
+        if: runner.os != 'Windows'
+      - name: Install the package as the launcher does
+        shell: bash
+        run: PACKAGE="$(ls target/package/*.zip)" && PACKAGE="$PWD/$PACKAGE" cargo test -p parkan -- --ignored
       - uses: actions/upload-artifact@v4
         with:
           name: parkan-${{ runner.os }}-${{ runner.arch }}
           if-no-files-found: error
-          path: |
-            target/release/parkan-viewer
-            target/release/parkan-launcher
-            target/release/parkan-data
-            target/release/*.exe
-            target/release/LICENSE
+          path: target/package/*.zip

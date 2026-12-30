@@ -12,6 +12,7 @@ use crate::works;
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
 use parkan_formats::image::Palette;
+pub use parkan_formats::installation::{find_file, is_russian};
 use parkan_formats::level::{Level, Object};
 use parkan_formats::lighting::Lighting;
 use parkan_formats::world::World;
@@ -19,7 +20,7 @@ use parkan_space::visit::Works;
 use std::collections::HashMap;
 use std::fs;
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const ROBOTS: i16 = 1002;
 pub const SECRETS: i16 = 1003;
@@ -288,11 +289,6 @@ impl Library {
     }
 }
 
-/// Whether the game speaks Russian; it has the manual of its language only.
-pub fn is_russian(game: &Path) -> Result<bool> {
-    Ok(find_file(game, "PARKANR.HLP")?.is_some())
-}
-
 /// The entries of an animated texture: `X.A4` is the last of four.
 pub fn frames(name: &str) -> Vec<String> {
     let last = name.rsplit_once('.').and_then(|(stem, end)| {
@@ -306,18 +302,6 @@ pub fn frames(name: &str) -> Vec<String> {
         }
         None => vec![name.to_owned()],
     }
-}
-
-/// Finds a file or folder; its name may have any case on disk.
-pub fn find_file(folder: &Path, name: &str) -> Result<Option<PathBuf>> {
-    let context = || format!("open {}", folder.display());
-    for entry in fs::read_dir(folder).with_context(context)? {
-        let entry = entry.with_context(context)?;
-        if entry.file_name().eq_ignore_ascii_case(name) {
-            return Ok(Some(entry.path()));
-        }
-    }
-    Ok(None)
 }
 
 pub fn open_archive(game: &Path, name: &str) -> Result<Archive> {

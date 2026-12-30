@@ -1,0 +1,78 @@
+name: Release
+
+# A tag such as v0.2.0 makes a draft of a release, which somebody has to
+# publish; started by hand, only the packages are built.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        # The oldest system of each kind, as programs do not run on older ones.
+        os: [ubuntu-22.04, windows-2022, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: never
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+      # No other files are needed there.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version and its notes
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$version\"" Cargo.toml
+          test -s "docs/releases/$version.md"
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Install the headers of ALSA
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: python tools/package.py
+        if: runner.os == 'Windows'
+      - run: python3 tools/package.py
+        if: runner.os != 'Windows'
+      - name: Install the package as the launcher does
+        shell: bash
+        run: PACKAGE="$(ls target/package/*.zip)" && PACKAGE="$PWD/$PACKAGE" cargo test --locked -p parkan -- --ignored
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.os }}
+          if-no-files-found: error
+          path: target/package/*.zip
+
+  draft:
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Make a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="$PWD/docs/releases/${GITHUB_REF_NAME#v}.md"
+          cd packages
+          sha256sum parkan-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" = 4
+          gh release create "$GITHUB_REF_NAME" parkan-*.zip SHA256SUMS.txt \
+            --verify-tag --draft --title "Parkan $GITHUB_REF_NAME" --notes-file "$notes"
