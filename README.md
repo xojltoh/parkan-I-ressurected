@@ -68,3 +68,16 @@ the programs can be downloaded from the run.
     parkan-data list SYS.LIB
     parkan-data extract SYS.LIB out/sys
     parkan-data png TEXTURES.LIB out/sys/PAL1.PAL out/textures
+
+## License
+
+Copyright (C) 2026 the authors of Parkan resurrected
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It comes without any warranty. See [LICENSE](LICENSE).
+
+The license covers the code of this project only. *Parkan: The Imperial
+Chronicles*, its files, texts, pictures, sounds and name belong to their
+owners; none of the game's files are included.

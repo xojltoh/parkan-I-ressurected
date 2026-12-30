@@ -36,6 +36,8 @@ jobs:
       # Those that need an original installation are ignored.
       - run: cargo test
       - run: cargo build --release
+      # The license has to come with the programs.
+      - run: cp LICENSE target/release/
       - uses: actions/upload-artifact@v4
         with:
           name: parkan-${{ runner.os }}-${{ runner.arch }}
@@ -45,3 +47,4 @@ jobs:
             target/release/parkan-launcher
             target/release/parkan-data
             target/release/*.exe
+            target/release/LICENSE
