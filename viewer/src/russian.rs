@@ -30,6 +30,16 @@ pub fn shown(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Whether a text of the game is still partly in English in Russian. A few
+/// names are Latin in the original as well.
+#[cfg(test)]
+pub fn is_missing(text: &str) -> bool {
+    const LATIN: [&str; 6] = ["PARKAN", "WANDERER", "RM", "FS", "H", "X"];
+    let text = translate(text, DEPTH).unwrap_or_else(|| text.to_owned());
+    let words = text.split(|letter: char| !letter.is_ascii_alphabetic());
+    words.filter(|word| !word.is_empty()).any(|word| !LATIN.contains(&word))
+}
+
 #[cfg(test)]
 pub fn has(text: &str) -> bool {
     translate(text, DEPTH).is_some()
@@ -243,6 +253,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("NOTEBOOK: THE ONE BEFORE", "Записная книжка: назад"),
     ("NOTEBOOK: THE NEXT ONE", "Записная книжка: вперед"),
     ("PLANET {}", "Планета {}"),
+    ("SHIP OF CLAN {}. {}", "Корабль клана {}. {}"),
     ("SHIP OF CLAN {}: {}", "Корабль клана {}: {}"),
     ("SHIP OF CLAN {}", "Корабль клана {}"),
     ("BROWN", "ЖЕЛТЫЙ"),
@@ -362,7 +373,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("{}  DAY {}  {}", "{}  День {}  {}"),
     ("{}: DOCK", "{}: стыковка"),
     ("THE DRONE IS BACK", "Дрон вернулся"),
-    ("{}. THE COMPUTER IS FURTHER INSIDE", "{}. Компьютер дальше внутри"),
+    ("THE COMPUTER IS FURTHER INSIDE", "Компьютер дальше внутри"),
     ("NO TARGET", "Цель не помечена"),
     ("NOTHING TO PAY, OR NOT ENOUGH FUEL", "Платить не за что, или не хватает топлива"),
     ("AUTOPILOT OFF", "Автопилот ВЫКЛ"),
@@ -543,7 +554,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("FILMS AT THE START: OFF", "Ролики в начале: нет"),
     ("CHANGE THE KEYS", "Назначить клавиши"),
     ("E: COMPUTER     TO TAKE OFF, WALK INTO THE COCKPIT", "E: компьютер     Чтобы взлететь, войдите в рубку"),
-    ("{}. THE COMPUTER IS NEAR", "{}. Компьютер рядом"),
+    ("THE COMPUTER IS NEAR", "Компьютер рядом"),
     ("CLICK TO STEER", "Щелкните, чтобы управлять"),
     ("PARKAN", "Паркан"),
     ("ARGUS", "Аргус"),
@@ -591,6 +602,8 @@ const TEXTS: &[(&str, &str)] = &[
     ("MISSILES: {}", "ракеты - {}"),
     ("DRONES: {}", "дроны - {}"),
     ("INFORMATION: {}", "информация - {}"),
+    // Lists, when nothing else fits.
+    ("{}, {}", "{}, {}"),
 ];
 
 #[cfg(test)]
@@ -616,6 +629,12 @@ mod tests {
                         Планета 1: 92; Планета 2: 27; Планета 3: 0.";
         assert_eq!(russian(fuel).as_deref(), Some(expected));
         assert_eq!(russian("Привет"), None);
+        let arrival = "PLANET 3. THE COMPUTER IS FURTHER INSIDE";
+        assert_eq!(russian(arrival).as_deref(), Some("Планета 3. Компьютер дальше внутри"));
+        let ship = "SHIP OF CLAN HAMMER. THE COMPUTER IS NEAR";
+        assert!(!is_missing(ship), "{:?}", russian(ship));
+        let needs = "THE COLONY NEEDS: ROBOT EMBRYOS, ENGINEER, GEOLOGIST.";
+        assert!(!is_missing(needs), "{:?}", russian(needs));
         assert_eq!(russian("VELLES 5").as_deref(), Some("Веллес 5"));
         assert_eq!(russian("HADEER BROWN").as_deref(), Some("Бомис ЖЕЛТЫЙ"));
     }

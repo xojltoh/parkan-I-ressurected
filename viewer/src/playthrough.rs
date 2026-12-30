@@ -2,7 +2,7 @@
 //! news, takes fuel from colonies, and finds what the story needs. It only
 //! flies and fights better than anybody.
 
-use crate::library::find_file;
+use crate::library::{find_file, is_russian};
 use crate::voyage::read_scenes;
 use anyhow::{Context, Result, bail, ensure};
 use parkan_formats::starmap::StarMap;
@@ -12,7 +12,8 @@ use parkan_space::economy::CORPSE;
 use parkan_space::flight::{BodyKind, Event, FUEL, Owner, Role, ShipId, Target};
 use parkan_space::player::{Controls, WHOLE};
 use parkan_space::vector::Frame;
-use parkan_space::visit::{Deeds, Robots, Secret, Stay};
+use parkan_space::visit::{Deeds, Place, Robots, Secret, Stay};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::{env, fs};
 
@@ -31,6 +32,8 @@ struct Player {
     waited: usize,
     travels: usize,
     lost: Vec<usize>,
+    /// Everything the game said.
+    texts: BTreeSet<String>,
 }
 
 impl Player {
@@ -52,8 +55,24 @@ impl Player {
         self.campaign.advance(controls);
         for message in std::mem::take(&mut self.campaign.messages) {
             self.note(format!("[{message}]"));
+            self.texts.insert(message);
         }
+        self.texts.extend(self.campaign.contact.iter().map(|contact| contact.text.clone()));
         self.campaign.flight.events.clone()
+    }
+
+    /// What the computer there tells.
+    fn read(&mut self, stay: &Stay) {
+        for name in ["PLANET 3", "MOON 2 OF PLANET 4", "SHIP OF CLAN HAMMER", "PARKAN"] {
+            for text in [&stay.news, "THE COMPUTER IS NEAR", "THE COMPUTER IS FURTHER INSIDE"] {
+                self.texts.insert(format!("{name}. {text}"));
+            }
+        }
+        self.texts.extend(stay.mission.iter().map(|mission| mission.text.clone()));
+        if let Place::Planet(_, planet) = stay.place {
+            self.texts.insert(self.campaign.wishes(planet));
+        }
+        self.texts.extend(self.campaign.notes.iter().cloned());
     }
 
     fn items(&self, item: usize) -> u32 {
@@ -71,6 +90,7 @@ impl Player {
             if events.contains(&Event::Docked(id)) {
                 let mut stay = self.campaign.board(id)?;
                 self.campaign.read_news(&mut stay);
+                self.read(&stay);
                 return Some(stay);
             }
         }
@@ -90,7 +110,9 @@ impl Player {
                 let events = self.tick(&Controls::default());
                 ensure!(!events.contains(&Event::Shielded), "the planet has a shield");
                 if events.contains(&Event::Landed(body)) {
-                    return self.campaign.land(body).context("no landing");
+                    let stay = self.campaign.land(body).context("no landing")?;
+                    self.read(&stay);
+                    return Ok(stay);
                 }
                 let guards = self.campaign.flight.ships.iter();
                 let guards =
@@ -430,7 +452,8 @@ fn campaigns_can_be_won() -> Result<()> {
         println!("beyond: special {}, event {}", system.special, system.event);
     }
     let seeds: u64 = env::var("SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
-    let mut failures = Vec::new();
+    let is_russian = is_russian(&game)?;
+    let (mut failures, mut texts) = (Vec::new(), BTreeSet::new());
     for seed in (0..seeds).map(|i| 2 * i + 1) {
         let mut player = Player {
             campaign: Campaign::new(seed, scenes.clone()),
@@ -442,6 +465,7 @@ fn campaigns_can_be_won() -> Result<()> {
             waited: 0,
             travels: 0,
             lost: Vec::new(),
+            texts: BTreeSet::new(),
         };
         let result = player.play(&beyond);
         let (step, day) = (player.campaign.story.step, player.campaign.flight.time / 86_400);
@@ -456,6 +480,7 @@ fn campaigns_can_be_won() -> Result<()> {
             player.lost,
             result.as_ref().map_or_else(|error| format!("{error:#}"), |()| "won".to_owned())
         );
+        texts.append(&mut player.texts);
         if result.is_err() {
             failures.push(seed);
         }
@@ -464,5 +489,8 @@ fn campaigns_can_be_won() -> Result<()> {
         }
     }
     ensure!(failures.is_empty(), "lost: {failures:?}");
+    // The other edition brings some texts in English.
+    texts.retain(|text| is_russian && crate::russian::is_missing(text));
+    ensure!(texts.is_empty(), "not in Russian: {texts:#?}");
     Ok(())
 }
