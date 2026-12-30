@@ -61,7 +61,8 @@ lists, each a u16 count followed by its records, packed:
   level: a door that rises and has no number at 60. If such a wall is only 16
   high, the door is two walls of kind 5 that stand 16 before it. Floors of kind 10 to 29 are lifts: at 64 are f32 lowest and highest
   position, current position and speed, times 70. Walls of kind 7, 9 and 70
-  are computers, kind 8 the one of the player's ship. Kind 100 heals who comes
+  are computers, kind 8 the one of the player's ship. Kind 100, or the
+  texture `GDEV_A.A4` with any kind, heals who comes
   near, and kind 110 is a way out that only `G_STAN05` has. Walls of kind 4 are a lift's
   sides, floors of kind 35 its bottom and the pit.
 

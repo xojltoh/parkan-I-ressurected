@@ -267,3 +267,74 @@ fn long_games_stay_valid() {
         }
     }
 }
+
+/// Each kind of meeting has its own file; this is the one a game starts with.
+const RESCUE: &str = "4
+0
+1
+8
+1
+columns
+2 1 3 100 200 2500 -2 1 300 1
+0
+0
+1
+Help!
+0
+1
+30
+0
+columns
+1
+1
+0
+1
+Dock to my ship!
+0
+1
+40
+0
+columns
+0
+0
+1
+Welcome!
+6
+0
+5
+0
+columns
+0
+1
+0
+0
+";
+
+#[test]
+fn the_first_transport_calls_and_begins_the_story() {
+    let scenes = vec![Vec::new(), parkan_formats::scenario::parse(RESCUE.as_bytes()).unwrap()];
+    let mut campaign = Campaign::new(5, scenes);
+    let wait = |campaign: &mut Campaign, seconds: u64| {
+        let end = campaign.flight.time + seconds;
+        let mut said = Vec::new();
+        while campaign.flight.time < end {
+            campaign.advance(&Controls::default());
+            said.append(&mut campaign.messages);
+        }
+        said
+    };
+    assert_eq!(wait(&mut campaign, 10), ["Help!"]);
+    let transport = campaign.contact.clone().unwrap().ship;
+    assert_eq!(wait(&mut campaign, 25), ["Dock to my ship!"]);
+    assert_eq!(campaign.contact.clone().unwrap().text, "Dock to my ship!");
+    // The later line is only heard by those who call.
+    assert_eq!(wait(&mut campaign, 10), Vec::<String>::new());
+    campaign.contact = None;
+    campaign.flight.player.target = Some(Target::Ship(transport));
+    campaign.meet_target();
+    assert_eq!(campaign.contact.clone().unwrap().text, "Welcome!");
+
+    let stay = campaign.board(transport).unwrap();
+    assert!(stay.news.contains("LOOKING FOR JUMPER"), "{}", stay.news);
+    assert_eq!(campaign.map.systems[0].event, 0, "it is told once");
+}

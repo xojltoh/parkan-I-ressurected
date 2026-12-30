@@ -15,8 +15,9 @@ const WATER: i16 = 200;
 /// the player's ship.
 const SCREENS: [i16; 4] = [7, SHIP_SCREEN, 9, 70];
 const SHIP_SCREEN: i16 = 8;
-/// Kind of walls that heal who comes near.
-const HEALER: i16 = 100;
+/// Walls that heal who comes near. The original goes by the picture, not by
+/// the kind, which is an ordinary one aboard the player's ship.
+const HEALER: &str = "GDEV_A.A4";
 /// The game's own units in one unit of the vertices.
 const FINE_UNITS: f32 = 70.0;
 
@@ -131,7 +132,7 @@ impl Level {
     }
 
     pub fn healers(&self) -> impl Iterator<Item = &Polygon> {
-        self.walls.iter().filter(|wall| wall.kind == HEALER)
+        self.walls.iter().filter(|wall| wall.texture.eq_ignore_ascii_case(HEALER))
     }
 
     pub fn positions(&self, polygon: &Polygon) -> [[f32; 3]; 4] {

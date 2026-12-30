@@ -274,12 +274,13 @@ fn space_is_seen() -> Result<()> {
     let mut map = parkan_space::galaxy::create(&mut Random::new(5));
     let mut flight = Flight::new(&mut map, 5);
     let mut sky = Sky::open(game)?;
-    let cockpit = Cockpit::open(game, &Library::open(game)?, sky.palette())?;
+    let mut cockpit = Cockpit::open(game, &Library::open(game)?, sky.palette())?;
     sky.enter(&map, &flight)?;
     let mut frame = Frame::new(960, 720);
     let mut look = |name: &str, sky: &Sky, flight: &Flight, page: Page| -> Result<usize> {
         sky.draw(&mut frame, flight, false);
         let lit = frame.pixels.iter().filter(|&&pixel| pixel != 0).count();
+        cockpit.follow(flight);
         cockpit.draw(&mut frame, &map, flight, Displays { page, ..Displays::default() });
         cockpit.say(&mut frame, &[name]);
         if flight.player.is_dead() {
@@ -290,7 +291,7 @@ fn space_is_seen() -> Result<()> {
         }
         Ok(lit)
     };
-    look("start", &sky, &flight, Page::Flight)?;
+    look("start", &sky, &flight, Page::default())?;
     let bodies = flight.bodies.clone();
     for (i, body) in bodies.iter().enumerate() {
         let aside = if body.kind == BodyKind::Star { [0.0, 0.3, -1.0] } else { [0.5, 0.2, -1.0] };
@@ -299,7 +300,7 @@ fn space_is_seen() -> Result<()> {
         flight.player.frame = Axes::default().facing(scale(way, -1.0));
         flight.player.target = Some(Target::Body(i));
         assert!(
-            look(&format!("body{i}"), &sky, &flight, Page::Flight)? > 20_000,
+            look(&format!("body{i}"), &sky, &flight, Page::default())? > 20_000,
             "{:?}",
             body.kind
         );
@@ -321,13 +322,13 @@ fn space_is_seen() -> Result<()> {
     flight.events = vec![Event::Explosion(place, 30.0, 3)];
     sky.follow(&flight);
     flight.tick += 6;
-    assert!(look("ships", &sky, &flight, Page::Flight)? > 20_000);
+    assert!(look("ships", &sky, &flight, Page::default())? > 20_000);
     flight.player.systems[2] = 0;
     for class in 0..parkan_space::class::CLASSES.len() as u32 {
         flight.player.target = Some(Target::Ship(class));
         let ship = flight.ships.get_mut(&class).context("no such ship")?;
         ship.damage = 1 << (class % 6);
-        let page = [Page::Flight, Page::Damage, Page::Hold(0)][class as usize % 3];
+        let page = [Page::default(), Page::Damage, Page::Hold(0)][class as usize % 3];
         look(&format!("class{class}"), &sky, &flight, page)?;
     }
     Ok(())
@@ -661,6 +662,68 @@ fn films_are_skipped() -> Result<()> {
     Ok(())
 }
 
+/// All five films that tell how the story begins are shown to their end.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_introduction_is_shown_to_its_end() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let mut frame = Frame::new(640, 480);
+    voyage.introduce();
+    let mut lengths = Vec::new();
+    let mut tenths = 0;
+    while voyage.films.is_showing() {
+        if let Some(sound) = voyage.films.take_sound() {
+            let seconds =
+                sound.samples.len() as f32 / f32::from(sound.channels) / sound.rate as f32;
+            let loudest = sound.samples.iter().fold(0.0_f32, |most, sample| most.max(sample.abs()));
+            lengths.push((seconds, 0.0_f32, loudest));
+        }
+        if tenths % 50 == 0 {
+            voyage.draw_film(&mut frame);
+            picture(&format!("intro-{}-{tenths:04}", lengths.len()), &frame)?;
+        }
+        voyage.advance(&mut session, &HashSet::new(), 0.1)?;
+        tenths += 1;
+        lengths.last_mut().context("a film without sound")?.1 += 0.1;
+        ensure!(tenths < 10_000, "no end");
+    }
+    println!("sound, shown, loudest: {lengths:.1?}");
+    ensure!(lengths.len() == 5, "{lengths:?}");
+    for (sound, shown, _) in lengths {
+        ensure!((sound - shown).abs() < 2.0, "{sound} seconds of sound, {shown} of pictures");
+    }
+    Ok(())
+}
+
+/// A game begins with a transport that is chased, calls the player, and has
+/// the first news of the story for those who come aboard.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn a_game_begins_with_a_call_for_help() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let mut frame = Frame::new(640, 480);
+    for seconds in 1..=50 {
+        for _ in 0..10 {
+            voyage.advance(&mut session, &HashSet::new(), 0.1)?;
+        }
+        if [10, 16, 32, 45, 50].contains(&seconds) {
+            voyage.draw_space(&mut frame);
+            picture(&format!("begin-{seconds}"), &frame)?;
+        }
+    }
+    let campaign = &mut voyage.state.campaign;
+    let caller = campaign.contact.clone().context("nobody calls")?;
+    let ship = &campaign.flight.ships[&caller.ship];
+    ensure!(ship.role == parkan_space::flight::Role::Transport, "{caller:?}");
+    let stay = campaign.board(caller.ship).context("not aboard")?;
+    ensure!(stay.news.contains("LOOKING FOR JUMPER"), "{}", stay.news);
+    Ok(())
+}
+
 /// Robots of every clan have something to say, and complain when hit.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
@@ -953,7 +1016,8 @@ fn robots_keep_away_from_walls() -> Result<()> {
     Ok(())
 }
 
-/// The player is healed on the ship, and flies on by walking into the cockpit.
+/// The player flies on by walking into the cockpit of the ship, where nothing
+/// heals away from the place for it.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn walking_into_the_cockpit_leads_back_to_space() -> Result<()> {
@@ -973,10 +1037,10 @@ fn walking_into_the_cockpit_leads_back_to_space() -> Result<()> {
         voyage.films.stop();
         session.game.remove_robots();
         session.game.player.health = 20;
-        play(&mut session, 1.5)?;
-        ensure!((50..90).contains(&session.game.player.health), "not healed slowly");
-        play(&mut session, 2.5)?;
-        ensure!(session.game.player.health == 100, "not healed");
+        for _ in 0..40 {
+            session.advance(Controls::default(), 0.04)?;
+        }
+        ensure!(session.game.player.health == 20, "healed at the door");
         voyage.advance(&mut session, &HashSet::new(), 0.04)?;
         ensure!(!voyage.is_in_space(), "one begins outside of the cockpit");
         session.turn(PI - session.camera.yaw, -session.camera.pitch);
@@ -1010,7 +1074,7 @@ fn rooms_are_dangerous_and_walls_heal() -> Result<()> {
             ensure!(usize::from(*room) < scene.rooms.len(), "{name}: {corners:?}");
         }
     }
-    ensure!((dangers.len(), healers.len()) == (73, 2), "{} {}", dangers.len(), healers.len());
+    ensure!((dangers.len(), healers.len()) == (73, 4), "{} {}", dangers.len(), healers.len());
     for (name, place) in healers {
         let mut session = Session::open(&game, &name)?;
         session.game.remove_robots();
@@ -1023,6 +1087,10 @@ fn rooms_are_dangerous_and_walls_heal() -> Result<()> {
         let floor = floor_below(&session.scene, [x, y, z]).context("no floor")?;
         session.camera.position = [x, y, floor + EYE_HEIGHT];
         session.stand_up();
+        session.turn(if y > place[1] { -PI / 2.0 } else { PI / 2.0 } - session.camera.yaw, 0.0);
+        let mut frame = Frame::new(640, 480);
+        session.draw(&mut frame, 0.0);
+        picture(&format!("healer-{name}"), &frame)?;
         session.advance(Controls::default(), 0.5)?;
         ensure!(session.game.player.health > 10, "{name} does not heal");
     }

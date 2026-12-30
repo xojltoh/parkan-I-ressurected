@@ -19,6 +19,7 @@ const GAUGE_STEPS: i32 = 16;
 pub const GREEN: u32 = 0x0060_e060;
 pub const RED: u32 = 0x00f0_5040;
 pub const WHITE: u32 = 0x00e0_e0e0;
+pub const YELLOW: u32 = 0x00f0_e080;
 
 /// Where the pictures belong, from `WALK3D.DLL`; the left one of each pair is
 /// about the laser, the right one about the other gun.
@@ -211,7 +212,25 @@ pub fn paint(frame: &mut Frame, sprite: &Sprite, palette: &Palette) {
     paint_at(frame, sprite, place, palette);
 }
 
-pub fn paint_at(frame: &mut Frame, sprite: &Sprite, [left, top]: [usize; 2], palette: &Palette) {
+pub fn paint_at(frame: &mut Frame, sprite: &Sprite, place: [usize; 2], palette: &Palette) {
+    stamp(frame, sprite, place, palette, |_, color| color);
+}
+
+/// Adds a picture to what is behind it.
+pub fn glow_at(frame: &mut Frame, sprite: &Sprite, place: [usize; 2], palette: &Palette) {
+    stamp(frame, sprite, place, palette, |old, color| {
+        let [old, color] = [old, color].map(u32::to_be_bytes);
+        u32::from_be_bytes(std::array::from_fn(|i| old[i].saturating_add(color[i])))
+    });
+}
+
+fn stamp(
+    frame: &mut Frame,
+    sprite: &Sprite,
+    [left, top]: [usize; 2],
+    palette: &Palette,
+    mix: impl Fn(u32, u32) -> u32,
+) {
     let width = frame.width;
     // Where the pixels of a row belong, which is the same for all rows.
     let columns: Vec<_> = (0..sprite.width).map(|x| scaled(left + x, width, 0)).collect();
@@ -222,7 +241,9 @@ pub fn paint_at(frame: &mut Frame, sprite: &Sprite, [left, top]: [usize; 2], pal
                 let [r, g, b] = palette.color(*index);
                 let color = u32::from_be_bytes([0, r, g, b]);
                 for y in rows.clone() {
-                    frame.pixels[y * width..][column.clone()].fill(color);
+                    for old in &mut frame.pixels[y * width..][column.clone()] {
+                        *old = mix(*old, color);
+                    }
                 }
             }
         }

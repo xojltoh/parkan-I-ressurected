@@ -238,7 +238,7 @@ impl Session {
         let room =
             room_at(&self.scene, eye).and_then(|room| self.scene.rooms.get(usize::from(room)));
         Influence {
-            heals: self.is_on_own_ship() || self.scene.healers.iter().any(is_near),
+            heals: self.scene.healers.iter().any(is_near),
             danger: room.and_then(|room| room.danger),
         }
     }

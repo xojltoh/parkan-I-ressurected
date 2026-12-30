@@ -162,6 +162,8 @@ impl Campaign {
             let price = self.fuel() / 2;
             let text = format!("SEND US HALF OF YOUR FUEL, {price} UNITS, AND WE'LL LEAVE YOU.");
             (text, Some((Offer::Peace, price)))
+        } else if let Some(line) = self.scripted_line(id) {
+            (line, None)
         } else if self.is_escort(id) {
             quiet(match role {
                 Role::Transport => RESCUE,

@@ -39,7 +39,7 @@ const SHOT_SIZE: f64 = 7.0;
 const SHADE: f32 = 0.35;
 const FAINT_DOTS: usize = 1500;
 /// The middle of the window, of the height of the screen.
-const MIDDLE: f32 = 186.0 / 480.0;
+const MIDDLE: f32 = crate::bearings::MIDDLE[1] as f32 / 480.0;
 
 pub struct Sky {
     textures: Vec<Texture>,

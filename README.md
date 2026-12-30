@@ -53,7 +53,8 @@ inside your own ship, too.
 | H, L | helmet, brightness | 4 | aim mark |
 
 To take off again, walk through the small door into the cockpit of your ship, or
-use its computer. Your ship also heals you.
+use its computer. The panel with the red
+figure in the last room of your ship heals you.
 
 During films, Space shows the next one and Escape ends them all.
 

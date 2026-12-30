@@ -99,7 +99,12 @@ impl Voyage {
             }
             Order::Speed(bar) => player.throttle = controls::throttle(bar, player),
             Order::Damage => self.displays.page = cockpit::Page::Damage,
-            Order::Hold => self.displays.page = cockpit::Page::Hold(0),
+            Order::Hold => {
+                let player = &self.state.campaign.flight.player;
+                let next = self.displays.page.next(player);
+                let is_last = next == cockpit::Page::Damage;
+                self.displays.page = if is_last { next.next(player) } else { next };
+            }
             Order::Turn => {
                 self.press_in_space(KeyCode::F1);
             }

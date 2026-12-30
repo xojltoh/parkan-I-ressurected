@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 /// Robbers want half of the fuel.
 pub const ROBBERS: usize = 1;
-/// The transport that knows about the lost ship.
+/// The transport with the first news of the story, where a game starts.
 pub const RESCUE: usize = 2;
 pub const STATION: usize = 4;
 /// Roles from here on attack.
@@ -28,6 +28,12 @@ pub struct Script {
     done: Vec<bool>,
     /// Those that came, in order. Capsules are nothing.
     ships: Vec<Option<ShipId>>,
+    /// Which line of an event each of them says, from 1.
+    #[serde(default)]
+    lines: Vec<usize>,
+    /// The last event that happened, whose lines are said.
+    #[serde(default)]
+    current: Option<usize>,
 }
 
 impl Script {
@@ -37,6 +43,8 @@ impl Script {
             started: events.iter().map(|event| event.active.then_some(now)).collect(),
             done: vec![false; events.len()],
             ships: Vec::new(),
+            lines: Vec::new(),
+            current: None,
         }
     }
 
@@ -87,29 +95,20 @@ impl Campaign {
                 continue;
             }
             script.done[i] = true;
+            script.current = Some(i);
             for newcomer in &event.ships {
                 let ship = self.bring(&script, newcomer);
                 script.ships.push(ship);
-                let line = newcomer.line.checked_sub(1).and_then(|line| event.lines.get(line));
-                if let Some(line) = line {
-                    let text = decode(line);
-                    self.say(text.clone());
-                    if let Some(id) = ship {
-                        let mood = Mood::Calm;
-                        self.contact = Some(Contact { ship: id, text, mood, offer: None });
-                        self.flight.events.push(Event::Called(id));
-                    }
+                script.lines.push(newcomer.line);
+                if let Some(id) = ship {
+                    self.speak(&script, id);
                 }
-            }
-            if event.ships.is_empty()
-                && let Some(line) = event.lines.first()
-            {
-                self.say(decode(line));
             }
             let known = |numbers: &[usize]| -> Vec<ShipId> {
                 numbers.iter().filter_map(|&i| script.ships.get(i).copied().flatten()).collect()
             };
             for id in known(&event.leaving) {
+                self.speak(&script, id);
                 if let Some(ship) = self.flight.ships.get_mut(&id) {
                     ship.attacking = false;
                     ship.target = Some(Target::Body(ship.home));
@@ -126,6 +125,29 @@ impl Campaign {
             }
         }
         self.script = Some(script);
+    }
+
+    /// What a ship of a meeting says now.
+    fn line(&self, script: &Script, id: ShipId) -> Option<String> {
+        let ship = script.ships.iter().position(|&ship| ship == Some(id))?;
+        let line = script.lines.get(ship)?.checked_sub(1)?;
+        let events = self.scenes.get(script.number.checked_sub(1)?)?;
+        events.get(script.current?)?.lines.get(line).map(|line| decode(line))
+    }
+
+    pub(crate) fn scripted_line(&self, id: ShipId) -> Option<String> {
+        self.line(self.script.as_ref()?, id)
+    }
+
+    /// Lets a ship of a meeting call the player.
+    fn speak(&mut self, script: &Script, id: ShipId) {
+        if self.flight.ships.contains_key(&id)
+            && let Some(text) = self.line(script, id)
+        {
+            self.say(text.clone());
+            self.contact = Some(Contact { ship: id, text, mood: Mood::Calm, offer: None });
+            self.flight.events.push(Event::Called(id));
+        }
     }
 
     fn bring(&mut self, script: &Script, newcomer: &Newcomer) -> Option<ShipId> {

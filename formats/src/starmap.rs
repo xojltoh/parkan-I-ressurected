@@ -51,7 +51,7 @@ pub struct System {
     /// Of a kind of its own: 1 is the planet of the time machine.
     pub special: u8,
     pub pirates: u8,
-    pub event: i32,
+    pub event: usize,
     /// The satellite with a base of pirates.
     pub pirate_base: Option<usize>,
 }
@@ -160,7 +160,7 @@ fn system(data: &[u8], at: usize, [_, planets, satellites]: [usize; 3]) -> Resul
         special: byte(data, at + 0x2c)?,
         pirates: byte(data, at + 0x2e)?,
         clans: (0..clans).map(|i| byte(data, at + 0x24 + 4 * i)).collect::<Result<_>>()?,
-        event: long(data, at + 0x38)?,
+        event: usize::try_from(long(data, at + 0x38)?).context("event")?,
         pirate_base: optional(data, at + 0x3c, satellites).context("base of pirates")?,
     })
 }

@@ -96,6 +96,16 @@ pub struct Player {
     next_repair: [u64; SYSTEMS],
 }
 
+impl Player {
+    pub fn can_shoot(&self, tick: u64) -> bool {
+        self.next_shot <= tick && self.systems[system::GUN] > FAILING && self.charge >= SHOT_ENERGY
+    }
+
+    pub fn can_launch(&self, tick: u64) -> bool {
+        self.next_missile <= tick && self.has(MISSILE_ITEMS[self.missile]) && self.target.is_some()
+    }
+}
+
 impl Default for Player {
     fn default() -> Self {
         let mut items = [0; ITEMS];
@@ -365,10 +375,7 @@ impl Flight {
 
     fn fire_gun(&mut self) {
         let player = &mut self.player;
-        if player.next_shot > self.tick
-            || player.systems[system::GUN] <= FAILING
-            || player.charge < SHOT_ENERGY
-        {
+        if !player.can_shoot(self.tick) {
             return;
         }
         player.charge -= SHOT_ENERGY;
@@ -393,7 +400,7 @@ impl Flight {
     fn launch_missile(&mut self) {
         let player = &mut self.player;
         let item = MISSILE_ITEMS[player.missile];
-        if player.next_missile > self.tick || !player.has(item) || player.target.is_none() {
+        if !player.can_launch(self.tick) {
             return;
         }
         player.items[item] -= 1;

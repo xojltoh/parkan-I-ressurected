@@ -1,15 +1,15 @@
 //! The two displays below the window and the panel above it. From `4098a0` and
 //! `410ba0` in `PARKAN.EXE`.
 
-use crate::hud::{GREEN, WHITE, dot, paint, paint_at, sprite, text};
+use crate::hud::{GREEN, YELLOW, dot, paint, paint_at, sprite, text};
 use crate::render::Frame;
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use parkan_formats::archive::Archive;
 use parkan_formats::font::Font;
-use parkan_formats::image::Palette;
+use parkan_formats::image::{self, Palette};
 use parkan_formats::sprite::Sprite;
 use parkan_formats::starmap::Planet;
-use parkan_space::flight::Ship;
+use parkan_space::flight::{ITEMS, Ship};
 use parkan_space::names::ITEM_LIST;
 use parkan_space::player::{FAILING, MAX_DRONES, Player, system};
 
@@ -41,6 +41,11 @@ const SCALE: usize = 17;
 /// A planet this large would have a radius of 40 pixels.
 const LARGEST_PLANET: f32 = 3700.0;
 const MERIDIANS: i32 = 6;
+/// Pictures of things are squares.
+const GOODS_SIZE: usize = 128;
+/// What the pictures of things show, in their order.
+const PICTURED: [usize; ITEMS] =
+    [6, 7, 8, 9, 10, 11, 12, 24, 21, 15, 18, 20, 16, 17, 19, 23, 13, 14, 22, 0, 2, 3, 4, 5, 1, 25];
 
 /// Names of pictures, their place and that of the gauge on them.
 struct Look {
@@ -258,6 +263,45 @@ fn globe(frame: &mut Frame, [x, y]: [f64; 2], radius: i32) {
     }
 }
 
+/// Pictures of what is aboard: 13 files, with two things side by side in each.
+pub struct Goods {
+    pictures: Vec<Sprite>,
+}
+
+impl Goods {
+    pub fn open(archive: &Archive) -> Result<Self> {
+        let mut pictures: Vec<Option<Sprite>> = vec![None; ITEMS];
+        for (i, item) in PICTURED.into_iter().enumerate() {
+            let name = format!("INVENT{:02}.DIB", i / 2 + 1);
+            let entry = archive.find(&name).with_context(|| format!("no picture {name}"))?;
+            let image = image::parse_bitmap(&archive.read(entry)?).with_context(|| name.clone())?;
+            ensure!(image.width == 2 * GOODS_SIZE, "{name} has the wrong size");
+            let rows = image.pixels.chunks_exact(image.width);
+            let half = |row: &[u8]| row[i % 2 * GOODS_SIZE..][..GOODS_SIZE].to_vec();
+            let pixels: Vec<_> =
+                rows.flat_map(half).map(|color| (color != 0).then_some(color)).collect();
+            let height = pixels.len() / GOODS_SIZE;
+            pictures[item] = Some(Sprite { left: 0, top: 0, width: GOODS_SIZE, height, pixels });
+        }
+        let pictures = pictures.into_iter().collect::<Option<_>>().context("a thing twice")?;
+        Ok(Self { pictures })
+    }
+
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        palette: &Palette,
+        font: &Font,
+        player: &Player,
+        item: usize,
+    ) {
+        paint_at(frame, &self.pictures[item], [LEFT + 10, TOP - 13], palette);
+        left(frame, font, 0, YELLOW, ITEM_LIST[item].name);
+        let count = format!("{:02}", player.items[item]);
+        text(frame, font, [LEFT + 150 - 6 * count.len(), TOP], YELLOW, &count);
+    }
+}
+
 /// Text on the left display, which leans to the left.
 pub fn left(frame: &mut Frame, font: &Font, line: usize, color: u32, words: &str) {
     text(frame, font, [LEFT - line, TOP + line * LINE], color, words);
@@ -271,17 +315,4 @@ pub fn right(frame: &mut Frame, font: &Font, line: usize, color: u32, words: &st
 /// Below a ship, whose picture reaches down to the last line.
 pub fn caption(frame: &mut Frame, font: &Font, color: u32, words: &str) {
     text(frame, font, [RIGHT + LINES - 1, TOP + (LINES - 1) * LINE + 6], color, words);
-}
-
-/// How many lists the hold of the ship needs.
-pub fn hold_pages(player: &Player) -> usize {
-    player.items.iter().filter(|&&count| count > 0).count().div_ceil(LINES)
-}
-
-pub fn hold(frame: &mut Frame, font: &Font, player: &Player, page: usize) {
-    let items = player.items.iter().zip(&ITEM_LIST).filter(|(count, _)| **count > 0);
-    for (line, (count, item)) in items.skip(page * LINES).take(LINES).enumerate() {
-        left(frame, font, line, GREEN, item.name);
-        text(frame, font, [LEFT + 118, TOP + line * LINE], WHITE, &count.to_string());
-    }
 }

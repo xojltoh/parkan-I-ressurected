@@ -113,14 +113,22 @@ pub const ITEM_LIST: [Item; ITEMS] = [
 
 /// The group of a system and its number there.
 pub fn system(map: &StarMap, number: usize) -> String {
-    let system = &map.systems[number];
+    format!("{} {}", group(map, number), map.systems[number].number + 1)
+}
+
+/// The group of a system and its sector, as the original names stars.
+pub fn star(map: &StarMap, number: usize) -> String {
+    let sector = SECTORS.get(usize::from(map.systems[number].sector)).unwrap_or(&"UNKNOWN");
+    format!("{} {sector}", group(map, number))
+}
+
+fn group(map: &StarMap, number: usize) -> &'static str {
     // Names are in the order of the groups in the map.
     let groups = map.systems[..=number].windows(2);
     let index =
         groups.filter(|pair| pair[0].group != pair[1].group || pair[0].sector != pair[1].sector);
     let group = map.group_names.get(index.count()).copied();
-    let group = group.and_then(|name| GROUPS.get(name)).copied().unwrap_or("UNKNOWN");
-    format!("{group} {}", system.number + 1)
+    group.and_then(|name| GROUPS.get(name)).copied().unwrap_or("UNKNOWN")
 }
 
 pub fn body(map: &StarMap, body: &Body) -> String {

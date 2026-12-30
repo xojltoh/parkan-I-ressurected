@@ -10,7 +10,7 @@ use crate::face::{Faces, Speaker};
 use crate::film::Projector;
 use crate::game::Tone;
 use crate::hud::{GREEN, WHITE, centered, font, text};
-use crate::library::{find_file, open_archive};
+use crate::library::{find_file, is_russian, open_archive};
 use crate::render::Frame;
 use crate::russian::shown;
 use crate::session::{Session, seed};
@@ -199,8 +199,9 @@ pub struct Voyage {
 
 fn read_scenes(game: &Path) -> Result<Vec<Vec<scenario::Event>>> {
     let archive = open_archive(game, "SPSCENAR.LIB")?;
+    let language = if is_russian(game)? { 'R' } else { 'E' };
     let read = |number: usize| {
-        let name = format!("SCENAE{number:02}.EVE");
+        let name = format!("SCENA{language}{number:02}.EVE");
         let entry = archive.find(&name).with_context(|| format!("no {name}"))?;
         scenario::parse(&archive.read(entry)?).with_context(|| name)
     };
@@ -365,6 +366,7 @@ impl Voyage {
             let said = remark(&before, &self.state.campaign.flight.player);
             self.sounds.extend(said);
             self.sky.follow(&self.state.campaign.flight);
+            self.cockpit.follow(&self.state.campaign.flight);
             self.follow_events(session)?;
         }
         Ok(())
@@ -553,7 +555,10 @@ impl Voyage {
                     self.pressed.missile = true;
                 }
             }
-            KeyCode::KeyW => player.missile = 1 - player.missile.min(1),
+            KeyCode::KeyW => {
+                player.missile = 1 - player.missile.min(1);
+                self.displays.page = crate::cockpit::Page::Hold(player.missile);
+            }
             KeyCode::ShiftLeft | KeyCode::ShiftRight => self.pressed.mine = true,
             KeyCode::KeyD | KeyCode::Slash | KeyCode::NumpadDivide => self.pressed.dock = true,
             KeyCode::KeyI | KeyCode::Insert => {
@@ -683,8 +688,8 @@ impl Voyage {
         if let Some(speaker) = &self.speaker {
             self.faces.draw(frame, speaker, &self.small, self.cockpit.palette());
         }
-        let lines = self.messages.iter().flat_map(|(message, _)| wrap(message)).collect::<Vec<_>>();
-        self.cockpit.say(frame, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+        let messages: Vec<_> = self.messages.iter().map(|(message, _)| message.as_str()).collect();
+        self.cockpit.say(frame, &messages);
         self.cockpit.hint(frame, self.displays());
         if self.is_over() {
             self.cockpit.dead(frame);

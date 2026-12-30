@@ -80,6 +80,9 @@ impl Campaign {
             messages: Vec::new(),
         };
         campaign.settle(0);
+        // A transport calls for help, and knows where to begin.
+        campaign.map.systems[0].event = script::RESCUE;
+        campaign.start_script();
         campaign
     }
 
@@ -309,9 +312,9 @@ impl Campaign {
             let liking = self.flight.relations[2] / 100;
             let fuel = i32::try_from(self.flight.player.items[FUEL] / 1000).unwrap_or(i32::MAX);
             let times = usize::try_from(12 + liking - fuel).unwrap_or(1).max(1);
-            system.event = i32::from(self.flight.random.once_in(times));
+            system.event = usize::from(self.flight.random.once_in(times));
         }
-        let number = usize::try_from(system.event).unwrap_or(0);
+        let number = system.event;
         if number == script::ROBBERS {
             // Once is enough.
             system.event = 0;

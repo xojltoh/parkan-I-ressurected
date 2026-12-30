@@ -57,7 +57,10 @@ second map (`STARSEC1.DBN`) with the base Argus.
 
 `SCENAE01` to `05` run in systems whose event has the number. The first, with
 robbers, may happen in any system with three pirates, once in 12 times or more
-often with more fuel.
+often with more fuel. A new game starts with the second (`422830`): a transport
+chased by pirates calls, and tells the first news of the story to those who
+come aboard; then the event of the system is over. A ship says its line of the
+last event when it comes, when it leaves, and when it is called.
 
 ## Landing (`416320`)
 

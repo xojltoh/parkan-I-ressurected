@@ -1,7 +1,7 @@
 //! The pilots of other ships on the display of the cockpit. From `4119e0` in
 //! `PARKAN.EXE`.
 
-use crate::hud::{GREEN, paint, paint_at, sprite, text};
+use crate::hud::{YELLOW, paint, paint_at, sprite, text, width};
 use crate::library::open_archive;
 use crate::render::Frame;
 use anyhow::Result;
@@ -20,6 +20,8 @@ const SPEECH: usize = 36;
 /// How many seconds a pilot is seen.
 const TIME: f32 = 7.0;
 const CORNER: [usize; 2] = [460, 320];
+/// Where the name ends.
+const NAME: [usize; 2] = [608, 324];
 
 /// Where everything is, for each clan.
 struct Head {
@@ -132,7 +134,9 @@ impl Faces {
         for (picture, at) in Speaker::mouth(tick).into_iter().zip(head.mouth) {
             show(picture, at);
         }
-        text(frame, font, [CORNER[0] + 6, CORNER[1] + 3], GREEN, names::CLAN_NAMES[speaker.clan]);
+        let name = names::CLAN_NAMES[speaker.clan];
+        let x = NAME[0].saturating_sub(width(font, name));
+        text(frame, font, [x, NAME[1]], YELLOW, name);
     }
 }
 
