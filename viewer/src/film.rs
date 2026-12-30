@@ -109,6 +109,11 @@ impl Projector {
         }
     }
 
+    /// Goes on with the next film.
+    pub fn skip(&mut self) {
+        self.next();
+    }
+
     /// A film that is missing or damaged is no reason to stop playing.
     fn next(&mut self) {
         (self.reel, self.sound) = (None, None);

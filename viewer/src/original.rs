@@ -2,7 +2,9 @@
 //! `PARKAN="path/to/Parkan" cargo test -- --ignored`.
 
 use crate::film::Projector;
+use crate::hud::Hud;
 use crate::library::Library;
+use crate::options::Options;
 use crate::render::{Camera, Frame, Point, dot, subtract};
 use crate::save::Save;
 use crate::scene::Scene;
@@ -49,7 +51,7 @@ fn play(session: &mut Session, seconds: f32) -> Result<()> {
         let mut controls = Controls::default();
         if let Some([x, y, z]) = target {
             session.turn(y.atan2(x) - yaw, z.atan2(x.hypot(y)) - pitch);
-            controls.fire = true;
+            controls.fire = [true; 2];
         } else {
             let stuck = (eye[0] - old[0]).hypot(eye[1] - old[1]) < 7.0;
             session.turn(if stuck { 2.3 } else { 0.0 }, -pitch);
@@ -602,8 +604,60 @@ fn the_menu_is_drawn() -> Result<()> {
     ensure!(menu.click([320, 270]) == Some(Choice::Save(9)));
     ensure!(menu.press(KeyCode::Escape).is_none());
     ensure!(menu.press(KeyCode::Escape) == Some(Choice::Continue));
+    ensure!(menu.click([400, 290]) == Some(Choice::ShowOptions));
+    menu.titles = Options::default().titles();
+    menu.draw(&mut frame);
+    picture("options", &frame)?;
+    menu.press(KeyCode::ArrowDown);
+    ensure!(menu.press(KeyCode::Enter) == Some(Choice::Change(1)));
+    ensure!(menu.press(KeyCode::Escape).is_none());
     ensure!(menu.press(KeyCode::ArrowUp).is_none());
     ensure!(menu.press(KeyCode::Enter) == Some(Choice::Quit));
+    Ok(())
+}
+
+/// The helmet and the bars without it, unhurt and hurt.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_helmet_shows_how_the_player_is() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let hud = Hud::open(&game, &session.library)?;
+    let mut frame = Frame::new(640, 480);
+    let mut seen = Vec::new();
+    for (i, (health, ammo)) in
+        [(100, [2000, 20, 10, 5]), (55, [900, 7, 3, 2]), (3, [0, 40, 0, 1])].into_iter().enumerate()
+    {
+        (session.game.player.health, session.game.player.ammo) = (health, ammo);
+        session.game.choose_weapon(i + 1);
+        for helmet in [true, false] {
+            session.draw(&mut frame, 0.0);
+            hud.draw(&mut frame, &session.game, &Options { helmet, ..Options::default() });
+            picture(&format!("helmet-{i}-{helmet}"), &frame)?;
+            ensure!(!seen.contains(&frame.pixels), "{i} {helmet} looks like another one");
+            seen.push(frame.pixels.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Films end by the keys meant for it only, one or all of them.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn films_are_skipped() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    voyage.introduce();
+    ensure!(voyage.films.take_sound().is_some(), "no introduction");
+    for key in [KeyCode::SuperLeft, KeyCode::Tab, KeyCode::ShiftLeft] {
+        voyage.press(&mut session, key)?;
+        ensure!(voyage.films.is_showing() && voyage.films.take_sound().is_none(), "{key:?}");
+    }
+    voyage.press(&mut session, KeyCode::Space)?;
+    ensure!(voyage.films.is_showing() && voyage.films.take_sound().is_some(), "no second film");
+    voyage.press(&mut session, KeyCode::Escape)?;
+    ensure!(!voyage.films.is_showing(), "the films go on");
     Ok(())
 }
 
@@ -817,7 +871,7 @@ fn films_are_shown_on_the_way() -> Result<()> {
     let stay = voyage.state.campaign.board(ship).context("no ship")?;
     voyage.go_aboard(&mut session, stay)?;
     ensure!(voyage.films.is_in_cockpit(), "no film of docking");
-    voyage.press(&mut session, KeyCode::Space)?;
+    voyage.press(&mut session, KeyCode::Escape)?;
     ensure!(!voyage.films.is_showing(), "a key does not end films");
     voyage.state.stay = None;
 
@@ -896,6 +950,82 @@ fn robots_keep_away_from_walls() -> Result<()> {
     })?;
     println!("{near} of {all} moments near a wall");
     ensure!(all > 1000 && near * 10 < all, "robots are at walls: {near} of {all} moments");
+    Ok(())
+}
+
+/// The player is healed on the ship, and flies on by walking into the cockpit.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn walking_into_the_cockpit_leads_back_to_space() -> Result<()> {
+    use parkan_space::flight::BodyKind;
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let campaign = &mut voyage.state.campaign;
+    let bodies = &campaign.flight.bodies;
+    let planet = bodies.iter().position(|body| matches!(body.kind, BodyKind::Planet(_)));
+    let planet = campaign.land(planet.context("no planet")?).context("no landing")?;
+    let own_ship = campaign.go_inside();
+    let mut frame = Frame::new(640, 480);
+    for (i, stay) in [planet, own_ship].into_iter().enumerate() {
+        voyage.go_aboard(&mut session, stay)?;
+        voyage.films.stop();
+        session.game.remove_robots();
+        session.game.player.health = 20;
+        play(&mut session, 1.5)?;
+        ensure!((50..90).contains(&session.game.player.health), "not healed slowly");
+        play(&mut session, 2.5)?;
+        ensure!(session.game.player.health == 100, "not healed");
+        voyage.advance(&mut session, &HashSet::new(), 0.04)?;
+        ensure!(!voyage.is_in_space(), "one begins outside of the cockpit");
+        session.turn(PI - session.camera.yaw, -session.camera.pitch);
+        session.draw(&mut frame, 0.0);
+        picture(&format!("cockpit-door-{i}"), &frame)?;
+        for _ in 0..100 {
+            session.advance(Controls { ahead: 1.0, ..Controls::default() }, 0.04)?;
+            voyage.advance(&mut session, &HashSet::new(), 0.04)?;
+            if voyage.is_in_space() {
+                break;
+            }
+        }
+        ensure!(voyage.is_in_space() && voyage.films.is_showing(), "visit {i} does not end");
+        voyage.films.stop();
+    }
+    Ok(())
+}
+
+/// Dangerous rooms and walls that heal are known in all levels, and work.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn rooms_are_dangerous_and_walls_heal() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let library = Library::open(&game)?;
+    let (mut dangers, mut healers) = (Vec::new(), Vec::new());
+    for name in library.level_names() {
+        let (scene, _) = library.load(&name)?;
+        dangers.extend(scene.rooms.iter().filter_map(|room| room.danger));
+        healers.extend(scene.healers.iter().map(|&place| (name.clone(), place)));
+        for (corners, room) in &scene.grounds {
+            ensure!(usize::from(*room) < scene.rooms.len(), "{name}: {corners:?}");
+        }
+    }
+    ensure!((dangers.len(), healers.len()) == (73, 2), "{} {}", dangers.len(), healers.len());
+    for (name, place) in healers {
+        let mut session = Session::open(&game, &name)?;
+        session.game.remove_robots();
+        session.game.player.health = 1;
+        let [x, y, z] = place;
+        // One side of it is outside of the level.
+        let sides = [80.0, -80.0].map(|away| [x, y + away, z]);
+        let inside = |side: &Point| crate::walk::room_at(&session.scene, *side).is_some();
+        let [x, y, z] = sides.into_iter().find(inside).context("no room before it")?;
+        let floor = floor_below(&session.scene, [x, y, z]).context("no floor")?;
+        session.camera.position = [x, y, floor + EYE_HEIGHT];
+        session.stand_up();
+        session.advance(Controls::default(), 0.5)?;
+        ensure!(session.game.player.health > 10, "{name} does not heal");
+    }
     Ok(())
 }
 

@@ -32,7 +32,7 @@ also run the tests that need an original installation:
   `starchart.rs` the star map; `sky.rs`, `cockpit.rs`,
   `display.rs` what is seen in space;
   `controls.rs` what can be clicked in the cockpit, `voyage/mouse.rs` clicks
-- `menu.rs` load, save, start again, quit
+- `menu.rs` load, save, start again, quit; `options.rs` what can be set there
 - `terminal.rs` how computers look, `voyage/computer.rs` what they do
 - `face.rs` pilots who speak, on the display of the cockpit
 - `film.rs` films on the screen or in the window of the cockpit

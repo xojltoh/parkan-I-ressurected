@@ -15,6 +15,7 @@ mod library;
 mod light;
 mod menu;
 mod movers;
+mod options;
 #[cfg(test)]
 mod original;
 mod passage;
@@ -47,9 +48,10 @@ GAME is the folder of an original installation. LEVEL is a level such as 01A
 or a station such as LAB1; its levels are joined by their outer doors.
 --shot saves a picture instead of opening a window; angles are in degrees.
 
-Mouse, W A S D   look and move     Left button          shoot
-Space            jump              1 2 3 4, wheel       weapons
-Shift            faster            Escape               pause, help, quit
+Mouse, W A S D   look and move     Left, right button   laser, other gun
+Space            jump              1 2 3, wheel         other gun
+Shift            faster            4                    aim mark
+Escape           menu, options, quit
 H                helmet            M                    music
 F5, F9           save, load        L                    full brightness
 F                fly or walk       Space, C             fly up, down

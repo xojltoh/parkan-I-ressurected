@@ -68,7 +68,7 @@ const THE_END: &str = "THE SHIELD OF ARGUS IS DOWN. THE FLEET OF THE EMPIRE ENTE
 /// The computer warns of systems in this state.
 const POOR: i32 = 4;
 
-pub const HELP: [&str; 17] = [
+pub const HELP: [&str; 18] = [
     "ARROWS, MOUSE: TURN     PAGE UP, HOME: ROLL",
     "+ -: SPEED     X, *: BOOST     SPACE: FIRE",
     "ENTER: MISSILE     W: OTHER MISSILE     SHIFT: MINE",
@@ -82,8 +82,9 @@ pub const HELP: [&str; 17] = [
     "ENERGY: 0 ALL  S SHIELD  G GUN  B BOTH  E ENGINE",
     "F SHIELD+ENGINE  H GUN+RADAR  P RADAR+ENGINE  R RADAR",
     "",
-    "ON FOOT: W A S D, MOUSE, SPACE, SHIFT, 1 2 3 4",
-    "E: COMPUTER, OR BACK TO THE SHIP WHERE YOU CAME IN",
+    "ON FOOT: W A S D, MOUSE, SPACE, SHIFT",
+    "LEFT BUTTON: LASER     RIGHT BUTTON, 1 2 3: OTHER GUNS",
+    "E: COMPUTER     TO TAKE OFF, WALK INTO THE COCKPIT",
     "",
     "ESC: MENU",
 ];
@@ -242,6 +243,10 @@ impl Voyage {
         Ok(voyage)
     }
 
+    pub fn introduce(&mut self) {
+        self.films.show(INTRODUCTION.map(str::to_owned));
+    }
+
     pub fn restart(&mut self, session: &mut Session) -> Result<()> {
         session.forget_visits();
         let campaign = Campaign::new(seed(), self.scenes.clone());
@@ -332,6 +337,9 @@ impl Voyage {
         if self.films.is_showing() {
             self.films.advance(seconds);
             return Ok(());
+        }
+        if !self.is_in_space() && !self.has_page() && session.is_in_cockpit() {
+            return self.leave(session);
         }
         let is_dead = if self.is_in_space() { self.is_over() } else { session.game.is_over() };
         if is_dead && !self.is_mourned {
@@ -481,10 +489,20 @@ impl Voyage {
         self.enter_system()
     }
 
+    /// Other keys do nothing, as those that switch between windows would
+    /// otherwise end the films.
+    fn press_in_film(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Escape => self.films.stop(),
+            KeyCode::Enter | KeyCode::Space => self.films.skip(),
+            _ => {}
+        }
+    }
+
     /// Returns whether the key had a meaning here.
     pub fn press(&mut self, session: &mut Session, key: KeyCode) -> Result<bool> {
         if self.films.is_showing() {
-            self.films.stop();
+            self.press_in_film(key);
             return Ok(true);
         }
         if self.has_page() {

@@ -1,6 +1,7 @@
-//! The menu of the original: load, save, start again, quit.
+//! The menu of the original: load, save, start again, quit; and options, which
+//! the original has in another program.
 
-use crate::hud::{self, GREEN, WHITE, font, paint, sprite, text};
+use crate::hud::{self, GREEN, SCREEN, WHITE, font, paint, sprite, text};
 use crate::library::{is_russian, open_archive};
 use crate::render::Frame;
 use crate::save::SLOTS;
@@ -8,6 +9,7 @@ use anyhow::{Context, Result};
 use parkan_formats::font::Font;
 use parkan_formats::image::Palette;
 use parkan_formats::sprite::Sprite;
+use std::ops::Range;
 use std::path::Path;
 use winit::keyboard::KeyCode;
 
@@ -15,22 +17,28 @@ use winit::keyboard::KeyCode;
 const PULSE: usize = 3;
 const PULSES_PER_SECOND: f32 = 6.0;
 const LINES: usize = 4;
+/// The rows of the words below the menu.
+const MORE: Range<usize> = 280..302;
 
 struct Words {
     lines: [&'static str; LINES],
     back: &'static str,
-    keys: &'static str,
+    /// Below the menu, on the left and on the right.
+    more: [&'static str; 2],
+    options: &'static str,
 }
 
 const ENGLISH: Words = Words {
     lines: ["Load Game", "Save Game", "New Game", "Exit Game"],
     back: "Back",
-    keys: "F1: keys",
+    more: ["F1: keys", "F2: options"],
+    options: "Options",
 };
 const RUSSIAN: Words = Words {
     lines: ["Загрузить игру", "Сохранить игру", "Новая игра", "Выйти из игры"],
     back: "Назад",
-    keys: "F1: клавиши",
+    more: ["F1: клавиши", "F2: настройки"],
+    options: "Настройки",
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -39,6 +47,7 @@ enum View {
     Main,
     Load,
     Save,
+    Options,
     Keys,
 }
 
@@ -50,6 +59,9 @@ pub enum Choice {
     ShowSlots,
     Load(usize),
     Save(usize),
+    /// The titles of the options are needed.
+    ShowOptions,
+    Change(usize),
     Restart,
     Quit,
 }
@@ -66,7 +78,7 @@ pub struct Menu {
     view: View,
     cursor: usize,
     clock: f32,
-    /// What is saved, by slot.
+    /// What is saved, by slot, or the options.
     pub titles: Vec<String>,
 }
 
@@ -115,7 +127,7 @@ impl Menu {
     fn rows(&self) -> &[Vec<Sprite>] {
         match self.view {
             View::Main => &self.lines,
-            View::Load | View::Save => &self.slots,
+            View::Load | View::Save | View::Options => &self.slots,
             View::Keys => &[],
         }
     }
@@ -131,7 +143,23 @@ impl Menu {
         }
     }
 
+    pub fn show_keys(&mut self) {
+        self.view = View::Keys;
+    }
+
+    fn show_options(&mut self) -> Choice {
+        (self.view, self.cursor) = (View::Options, 0);
+        Choice::ShowOptions
+    }
+
     pub fn click(&mut self, [x, y]: [usize; 2]) -> Option<Choice> {
+        if self.view == View::Main && MORE.contains(&y) {
+            if x >= SCREEN[0] / 2 {
+                return Some(self.show_options());
+            }
+            self.show_keys();
+            return None;
+        }
         // The field above the lines, or outside of the menu.
         let back = &self.backs[usize::from(self.view != View::Main)];
         let [left, top] = [back.left, back.top].map(|side| usize::try_from(side).unwrap_or(0));
@@ -145,7 +173,8 @@ impl Menu {
         let count = self.rows().len().max(1);
         match key {
             KeyCode::Escape => return self.back(),
-            KeyCode::F1 => self.view = View::Keys,
+            KeyCode::F1 => self.show_keys(),
+            KeyCode::F2 => return Some(self.show_options()),
             KeyCode::ArrowDown => self.cursor = (self.cursor + 1) % count,
             KeyCode::ArrowUp => self.cursor = (self.cursor + count - 1) % count,
             KeyCode::Enter | KeyCode::Space => return self.choose(),
@@ -171,6 +200,7 @@ impl Menu {
             }
             (View::Load, slot) => Some(Choice::Load(slot)),
             (View::Save, slot) => Some(Choice::Save(slot)),
+            (View::Options, line) => Some(Choice::Change(line)),
             (View::Keys, _) => self.back(),
         }
     }
@@ -184,6 +214,7 @@ impl Menu {
             let picture = &row[usize::from(is_chosen) * PULSE + pulse];
             paint(frame, picture, &self.palette);
             let line = match self.titles.get(i).filter(|_| !is_main) {
+                Some(title) if self.view == View::Options => title.clone(),
                 Some(title) => format!("{}. {title}", i + 1),
                 None => self.words.lines.get(i).copied().unwrap_or_default().to_owned(),
             };
@@ -198,9 +229,14 @@ impl Menu {
         };
         if is_main {
             label([381, 92], GREEN, self.words.back);
-            label([320, 285], WHITE, self.words.keys);
+            label([261, MORE.start + 5], WHITE, self.words.more[0]);
+            label([379, MORE.start + 5], WHITE, self.words.more[1]);
         } else {
-            label([211, 82], WHITE, self.words.lines[usize::from(self.view == View::Save)]);
+            let title = match self.view {
+                View::Options => self.words.options,
+                view => self.words.lines[usize::from(view == View::Save)],
+            };
+            label([211, 82], WHITE, title);
             label([511, 82], GREEN, self.words.back);
         }
     }

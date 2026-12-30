@@ -2,13 +2,13 @@
 //! there. Knows nothing of windows, so it can be tested without one.
 
 use crate::assets::Assets;
-use crate::game::{Game, Noise, Orders};
+use crate::game::{GUNS, Game, Influence, Noise, Orders};
 use crate::library::Library;
 use crate::passage::Passage;
 use crate::render::{Camera, Frame, Part, Point, dot, subtract};
 use crate::save::Save;
 use crate::scene::{Scene, Threshold};
-use crate::walk::{EYE_HEIGHT, Walker};
+use crate::walk::{EYE_HEIGHT, Walker, room_at};
 use anyhow::{Context, Result, ensure};
 use parkan_formats::world::{Link, World};
 use parkan_space::visit::Stay;
@@ -21,6 +21,10 @@ const FAST: f32 = 2.0;
 const SHIP_REACH: f32 = 500.0;
 /// How near one must be to use a computer.
 const SCREEN_REACH: f32 = 260.0;
+/// The original heals at 100 before the wall; this is to its middle.
+const HEALER_REACH: f32 = 170.0;
+/// The room of the player's ship with the controls.
+const COCKPIT: u8 = 0;
 
 // Sounds in the script.
 const INTO_WATER: usize = 33;
@@ -58,7 +62,7 @@ pub struct Controls {
     /// Jumps when on foot.
     pub up: f32,
     pub fast: bool,
-    pub fire: bool,
+    pub fire: [bool; GUNS],
 }
 
 /// The world a level is part of.
@@ -214,6 +218,31 @@ impl Session {
             && dot(away, away) < SHIP_REACH * SHIP_REACH
     }
 
+    /// Whether the player went back into the cockpit, to fly on.
+    pub fn is_in_cockpit(&self) -> bool {
+        self.is_on_own_ship() && room_at(&self.scene, self.camera.position) == Some(COCKPIT)
+    }
+
+    /// Whether this level is a part of the player's ship.
+    fn is_on_own_ship(&self) -> bool {
+        self.scene.screens.iter().any(|screen| screen.is_ours)
+    }
+
+    /// What the place does to the player.
+    fn influence(&self) -> Influence {
+        let eye = self.camera.position;
+        let is_near = |place: &Point| {
+            let away = subtract(*place, eye);
+            dot(away, away) < HEALER_REACH * HEALER_REACH
+        };
+        let room =
+            room_at(&self.scene, eye).and_then(|room| self.scene.rooms.get(usize::from(room)));
+        Influence {
+            heals: self.is_on_own_ship() || self.scene.healers.iter().any(is_near),
+            danger: room.and_then(|room| room.danger),
+        }
+    }
+
     /// Whether the computer the player stands at is the one of the ship.
     pub fn screen(&self) -> Option<bool> {
         let near = self.scene.screens.iter().filter(|screen| {
@@ -356,6 +385,7 @@ impl Session {
             }
             self.pass_gate(old)?;
         }
+        self.game.feel(self.influence(), seconds);
         let orders = Orders { fire: controls.fire };
         let feet = self.feet();
         self.game.update(&self.scene, &self.passages, &self.camera, feet, orders, seconds);

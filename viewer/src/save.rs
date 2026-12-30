@@ -140,7 +140,7 @@ mod tests {
         let good = serde_json::to_string(&save("01A"))?;
         let bad = [
             good.replace("\"version\":2", "\"version\":1"),
-            good.replace("\"weapon\":0", "\"weapon\":9"),
+            good.replace("\"weapon\":1", "\"weapon\":9"),
             good[..good.len() / 2].to_owned(),
         ];
         for text in bad {

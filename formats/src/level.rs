@@ -13,8 +13,10 @@ const LIFT_BOTTOM: i16 = 35;
 const WATER: i16 = 200;
 /// Kinds of walls that are the screen of a computer, and the one of those in
 /// the player's ship.
-const SCREENS: [i16; 5] = [7, SHIP_SCREEN, 9, 70, 100];
+const SCREENS: [i16; 4] = [7, SHIP_SCREEN, 9, 70];
 const SHIP_SCREEN: i16 = 8;
+/// Kind of walls that heal who comes near.
+const HEALER: i16 = 100;
 /// The game's own units in one unit of the vertices.
 const FINE_UNITS: f32 = 70.0;
 
@@ -26,7 +28,21 @@ pub struct Level {
     /// Floors and ceilings.
     pub floors: Vec<Polygon>,
     pub objects: Vec<Object>,
-    pub zones: usize,
+    pub rooms: Vec<Room>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Room {
+    pub danger: Option<Danger>,
+}
+
+/// What hurts everybody who stays in a room.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Danger {
+    Chemicals,
+    Radiation,
+    Heat,
+    Virus,
 }
 
 /// Something placed in the level: a robot, a machine, an item...
@@ -94,15 +110,14 @@ impl Level {
             Ok(floor)
         })?;
         let objects = input.list("object", Object::parse)?;
-        // Room records hold nothing but leftovers of the editor's memory.
-        let zones = input.list("room", Reader::bytes::<20>)?.len();
+        let rooms = input.list("room", Room::parse)?;
         ensure!(input.0.is_empty(), "{} bytes too many", input.0.len());
 
         let used = walls.iter().chain(&floors).flat_map(|polygon| polygon.zones).flatten();
         for zone in used.chain(objects.iter().map(|object| object.zone)) {
-            ensure!(usize::from(zone) < zones, "no room {zone}");
+            ensure!(usize::from(zone) < rooms.len(), "no room {zone}");
         }
-        Ok(Self { vertices, walls, floors, objects, zones })
+        Ok(Self { vertices, walls, floors, objects, rooms })
     }
 
     pub fn polygons(&self) -> impl Iterator<Item = &Polygon> {
@@ -115,8 +130,29 @@ impl Level {
         screens.map(|wall| (wall, wall.kind == SHIP_SCREEN))
     }
 
+    pub fn healers(&self) -> impl Iterator<Item = &Polygon> {
+        self.walls.iter().filter(|wall| wall.kind == HEALER)
+    }
+
     pub fn positions(&self, polygon: &Polygon) -> [[f32; 3]; 4] {
         polygon.corners.map(|corner| self.vertices[corner.vertex])
+    }
+}
+
+impl Room {
+    /// What follows its kind is not understood; most of it looks like leftovers
+    /// of the editor's memory.
+    fn parse(input: &mut Reader) -> Result<Self> {
+        let kind = input.short()?;
+        input.bytes::<18>()?;
+        let danger = match kind {
+            41..=50 => Some(Danger::Chemicals),
+            51..=60 => Some(Danger::Radiation),
+            61..=70 => Some(Danger::Heat),
+            71..=80 => Some(Danger::Virus),
+            _ => None,
+        };
+        Ok(Self { danger })
     }
 }
 
@@ -257,7 +293,7 @@ mod tests {
         assert_eq!(level.floors[0].lift, Some([-1.0, 2.0]));
         assert_eq!((level.floors[0].door, level.floors[0].gate), (None, None));
         assert_eq!(level.objects, [Object { position: [1.0, 2.0, 3.0], kind: 504, zone: 2 }]);
-        assert_eq!(level.zones, 4);
+        assert_eq!(level.rooms.len(), 4);
         assert_eq!(polygon.texture, "WALL.A");
         assert_eq!((polygon.kind, polygon.zones), (52, [Some(3), None]));
         assert_eq!(polygon.corners[3], Corner { vertex: 2, uv: [0.5, 2.0], light: 1.0 });

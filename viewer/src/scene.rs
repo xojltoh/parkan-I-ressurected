@@ -6,7 +6,7 @@ use crate::render::{Camera, Point, cross, dot, subtract};
 use crate::walk::{EYE_HEIGHT, Solid, floor_below};
 use anyhow::Result;
 use parkan_formats::image::{self, Palette};
-use parkan_formats::level::Level;
+use parkan_formats::level::{Level, Room};
 
 /// The object that marks where the player starts.
 const START: i16 = 0;
@@ -31,6 +31,11 @@ pub struct Scene {
     pub gates: Vec<Gate>,
     pub places: Places,
     pub screens: Vec<Screen>,
+    /// The middle of the walls that heal.
+    pub healers: Vec<Point>,
+    /// Triangles of floors, and the number of the room above each.
+    pub grounds: Vec<([Point; 3], u8)>,
+    pub rooms: Vec<Room>,
 }
 
 /// A computer in a wall.

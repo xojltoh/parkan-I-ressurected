@@ -1,8 +1,9 @@
 //! The interactive window.
 
-use crate::game::{Noise, Tone, WEAPONS};
+use crate::game::{GUNS, Noise, Tone, WEAPONS};
 use crate::hud::{Hud, SCREEN};
 use crate::menu::{Choice, Menu};
+use crate::options::{LINES, Line, Options};
 use crate::render::Frame;
 use crate::save::{self, SLOTS, Save};
 use crate::session::{Controls, Session};
@@ -13,7 +14,7 @@ use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{
@@ -21,19 +22,23 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 /// Radians per unit of mouse movement.
 const SENSITIVITY: f32 = 0.0025;
 /// Taller windows are rendered at half resolution, then a third, and so on.
 const MAX_HEIGHT: u32 = 1100;
+/// More pictures would only keep the processor busy.
+const PICTURE_TIME: Duration = Duration::from_micros(16_600);
 
-pub const HELP: [&str; 11] = [
-    "MOUSE, LEFT BUTTON: LOOK, SHOOT",
+pub const HELP: [&str; 13] = [
+    "MOUSE: LOOK",
+    "LEFT BUTTON: LASER     RIGHT BUTTON: OTHER GUN",
     "W A S D: MOVE",
     "SPACE: JUMP",
     "SHIFT: RUN",
-    "1 2 3 4, WHEEL: WEAPONS",
+    "1 2 3, WHEEL: MACHINE GUN, CANNON, ROCKETS",
+    "4: AIM MARK",
     "F5, F9: SAVE, LOAD",
     "H: HELMET",
     "M: MUSIC",
@@ -43,11 +48,6 @@ pub const HELP: [&str; 11] = [
 ];
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
-
-struct Options {
-    helmet: bool,
-    bright: bool,
-}
 
 struct App {
     session: Session,
@@ -63,7 +63,8 @@ struct App {
     speaker: Option<Speaker>,
     paused: bool,
     options: Options,
-    firing: bool,
+    /// The left and the right button of the mouse.
+    firing: [bool; GUNS],
     holds_mouse: bool,
     keys: HashSet<KeyCode>,
     frame: Frame,
@@ -73,12 +74,19 @@ struct App {
 }
 
 pub fn run(folder: &Path, level: Option<&str>) -> Result<()> {
+    let options =
+        save::folder().and_then(|folder| Options::read(&folder)).unwrap_or_else(|error| {
+            eprintln!("the usual options: {error:#}");
+            Options::default()
+        });
     // Any station will do until the ship lands on another one.
     let session = Session::open(folder, level.unwrap_or("LAB1"))?;
     let voyage = match level {
         None => {
             let mut voyage = Voyage::open(folder, &session)?;
-            voyage.films.show(voyage::INTRODUCTION.map(str::to_owned));
+            if options.introduction {
+                voyage.introduce();
+            }
             Some(voyage)
         }
         Some(_) => None,
@@ -95,8 +103,8 @@ pub fn run(folder: &Path, level: Option<&str>) -> Result<()> {
         voyage,
         speaker,
         paused: false,
-        options: Options { helmet: true, bright: false },
-        firing: false,
+        options,
+        firing: [false; GUNS],
         holds_mouse: false,
         keys: HashSet::new(),
         frame: Frame::new(0, 0),
@@ -104,6 +112,7 @@ pub fn run(folder: &Path, level: Option<&str>) -> Result<()> {
         surface: None,
         error: None,
     };
+    app.apply_options();
     EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
@@ -128,10 +137,33 @@ impl App {
             .with_inner_size(LogicalSize::new(1024, 768));
         let window = Rc::new(event_loop.create_window(attributes)?);
         let context = softbuffer::Context::new(Rc::clone(&window)).map_err(|e| anyhow!("{e}"))?;
+        // Started from another program, it may be behind that one's window.
+        window.focus_window();
         let surface = Surface::new(&context, window).map_err(|e| anyhow!("{e}"))?;
         self.surface = Some(surface);
+        self.apply_options();
         self.last = Instant::now();
         Ok(())
+    }
+
+    fn apply_options(&mut self) {
+        if let Some(speaker) = &mut self.speaker {
+            speaker.music_level = f32::from(self.options.music) / 100.0;
+            speaker.sound_level = f32::from(self.options.sound) / 100.0;
+        }
+        if let Some(surface) = &self.surface {
+            let screen = self.options.whole_screen.then_some(Fullscreen::Borderless(None));
+            surface.window().set_fullscreen(screen);
+        }
+    }
+
+    /// Changes the options and keeps them for the next time.
+    fn set_options(&mut self, change: impl FnOnce(&mut Options)) {
+        change(&mut self.options);
+        self.apply_options();
+        if let Err(error) = save::folder().and_then(|folder| self.options.write(&folder)) {
+            eprintln!("the options are not kept: {error:#}");
+        }
     }
 
     /// Tells the player how it went; a failure is no reason to stop.
@@ -206,9 +238,21 @@ impl App {
                 self.pause(false);
                 self.report(result.map(|()| "SAVED"));
             }
+            Choice::ShowOptions => self.menu.titles = self.options.titles(),
+            Choice::Change(line) => match LINES.get(line) {
+                Some(Line::Keys) => self.menu.show_keys(),
+                Some(&line) => {
+                    self.set_options(|options| options.change(line));
+                    self.menu.titles = self.options.titles();
+                }
+                None => {}
+            },
             Choice::Restart => {
                 self.pause(false);
-                return self.restart();
+                self.restart()?;
+                if let Some(voyage) = self.voyage.as_mut().filter(|_| self.options.introduction) {
+                    voyage.introduce();
+                }
             }
             Choice::Quit => event_loop.exit(),
         }
@@ -236,7 +280,7 @@ impl App {
             self.menu.reset();
         }
         self.paused = paused;
-        self.firing = false;
+        self.firing = [false; GUNS];
     }
 
     /// The mouse is free while there is something to point at.
@@ -258,9 +302,17 @@ impl App {
         } else if let Some(voyage) = self.voyage.as_mut().filter(|voyage| voyage.is_pointing()) {
             return voyage.click(&mut self.session);
         } else {
-            self.firing = true;
+            self.firing[0] = true;
         }
         Ok(())
+    }
+
+    /// Frees the mouse in the cockpit, and shoots on foot.
+    fn click_right(&mut self) {
+        match self.voyage.as_mut().filter(|voyage| voyage.is_in_space() || voyage.has_page()) {
+            Some(voyage) => voyage.click_right(),
+            None => self.firing[1] = true,
+        }
     }
 
     /// The place on the screen the game was made for.
@@ -338,7 +390,7 @@ impl App {
 
     fn advance_games(&mut self, seconds: f32) -> Result<()> {
         if let Some(voyage) = &mut self.voyage {
-            voyage.is_firing = self.firing && voyage.is_in_space() && !voyage.is_pointing();
+            voyage.is_firing = self.firing[0] && voyage.is_in_space() && !voyage.is_pointing();
             voyage.advance(&mut self.session, &self.keys, seconds)?;
             if voyage.has_page() || voyage.is_in_space() || voyage.films.is_showing() {
                 return Ok(());
@@ -395,7 +447,10 @@ impl App {
             voyage.draw_space(&mut self.frame);
         } else {
             self.session.draw(&mut self.frame, light);
-            self.hud.draw(&mut self.frame, &self.session.game, self.options.helmet);
+            self.hud.draw(&mut self.frame, &self.session.game, &self.options);
+            if self.paused {
+                self.hud.draw_progress(&mut self.frame, &self.session.game);
+            }
         }
         if let Some(voyage) = voyage.filter(|_| !has_film) {
             voyage.draw_page(&mut self.frame, &self.session);
@@ -419,6 +474,7 @@ impl App {
             }
         }
         buffer.present().map_err(|e| anyhow!("{e}"))?;
+        std::thread::sleep(PICTURE_TIME.saturating_sub(self.last.elapsed()));
         surface.window().request_redraw();
         Ok(())
     }
@@ -446,21 +502,19 @@ impl App {
                 self.report(result.map(|()| "SAVED"));
             }
             KeyCode::KeyK | KeyCode::KeyM => {
-                if let Some(speaker) = &mut self.speaker {
-                    speaker.toggle_music();
-                }
+                self.set_options(Options::toggle_music);
             }
             // The rest is for the indoor game.
             _ if self.is_in_space() => {}
             KeyCode::PageDown if self.voyage.is_none() => return self.session.change_level(false),
             KeyCode::PageUp if self.voyage.is_none() => return self.session.change_level(true),
-            KeyCode::Digit1 => self.session.game.choose_weapon(0),
-            KeyCode::Digit2 => self.session.game.choose_weapon(1),
-            KeyCode::Digit3 => self.session.game.choose_weapon(2),
-            KeyCode::Digit4 => self.session.game.choose_weapon(3),
+            KeyCode::Digit1 => self.session.game.choose_weapon(1),
+            KeyCode::Digit2 => self.session.game.choose_weapon(2),
+            KeyCode::Digit3 => self.session.game.choose_weapon(3),
+            KeyCode::Digit4 => self.set_options(|options| options.change(Line::AimMark)),
             KeyCode::KeyF => self.session.toggle_flying(),
-            KeyCode::KeyH => self.options.helmet = !self.options.helmet,
-            KeyCode::KeyL => self.options.bright = !self.options.bright,
+            KeyCode::KeyH => self.set_options(|options| options.change(Line::View)),
+            KeyCode::KeyL => self.set_options(|options| options.change(Line::Brightness)),
             _ => {}
         }
         Ok(())
@@ -497,24 +551,22 @@ impl ApplicationHandler for App {
             // Releases are not reported to a window in the background.
             WindowEvent::Focused(false) => {
                 self.keys.clear();
-                self.pause(true);
-            }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                if state == ElementState::Released {
-                    self.firing = false;
-                    return;
+                // The menu would be in front of a film that nobody stopped.
+                if !self.voyage.as_ref().is_some_and(|voyage| voyage.films.is_showing()) {
+                    self.pause(true);
                 }
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button, .. } => match button {
+                MouseButton::Left => self.firing[0] = false,
+                MouseButton::Right => self.firing[1] = false,
+                _ => {}
+            },
+            WindowEvent::MouseInput { button: MouseButton::Left, .. } => {
                 let result = self.click(event_loop);
                 self.check(event_loop, result);
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } if !self.paused => {
-                if let Some(voyage) = &mut self.voyage {
-                    voyage.click_right();
-                }
+            WindowEvent::MouseInput { button: MouseButton::Right, .. } if !self.paused => {
+                self.click_right();
             }
             WindowEvent::CursorMoved { position, .. } => self.point(position.x, position.y),
             WindowEvent::MouseWheel { delta, .. } if !self.paused => {
@@ -524,10 +576,11 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(pixels) if pixels.y.abs() > 8.0 => pixels.y as f32,
                     MouseScrollDelta::PixelDelta(_) => 0.0,
                 };
-                let step = if up > 0.0 { WEAPONS.len() - 1 } else { usize::from(up < 0.0) };
-                self.session
-                    .game
-                    .choose_weapon((self.session.game.player.weapon + step) % WEAPONS.len());
+                // Those beside the laser.
+                let count = WEAPONS.len() - 1;
+                let step = if up > 0.0 { count - 1 } else { usize::from(up < 0.0) };
+                let gun = self.session.game.player.gun() - 1;
+                self.session.game.choose_weapon((gun + step) % count + 1);
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(key) = event.physical_key else { return };
@@ -546,6 +599,9 @@ impl ApplicationHandler for App {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && !self.paused
         {
+            let speed = f64::from(self.options.mouse_speed) / 100.0;
+            let x = x * speed;
+            let y = if self.options.is_mouse_reversed { -y * speed } else { y * speed };
             match self.voyage.as_mut().filter(|voyage| voyage.is_in_space() || voyage.has_page()) {
                 Some(voyage) if voyage.is_pointing() => {}
                 Some(voyage) => voyage.turn(x, y),

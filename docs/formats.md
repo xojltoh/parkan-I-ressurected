@@ -60,15 +60,19 @@ lists, each a u16 count followed by its records, packed:
   half of a double one, 5 their other sides, 50 to 59 a gate to another
   level: a door that rises and has no number at 60. If such a wall is only 16
   high, the door is two walls of kind 5 that stand 16 before it. Floors of kind 10 to 29 are lifts: at 64 are f32 lowest and highest
-  position, current position and speed, times 70. Walls of kind 7, 9, 70 and 100
-  are computers, kind 8 the one of the player's ship. Walls of kind 4 are a lift's
+  position, current position and speed, times 70. Walls of kind 7, 9 and 70
+  are computers, kind 8 the one of the player's ship. Kind 100 heals who comes
+  near, and kind 110 is a way out that only `G_STAN05` has. Walls of kind 4 are a lift's
   sides, floors of kind 35 its bottom and the pit.
 
 - Objects: 3 f32 position, u16 kind, u16 room. Kind 0 is the start, 30 to 33
   are trees, 101 to 110 robots, 300 to 304 and 350 floating lights
   ("lustre"), 1000 to 1003 waypoints, 400 to 444 appear at random. The rest
   is unknown.
-- Rooms: 20 bytes without useful content.
+- Rooms: 20 bytes. The first u16 is the kind: 41 to 50 chemicals, 51 to 60
+  radiation, 61 to 70 heat, 71 to 80 a virus, all of which hurt slowly. Others,
+  mostly 0 to 32 and 100, seem to be about light; the rest looks like leftovers of
+  memory. Room 0 of `PARKAN_X` and `PARKAN_Z` is the cockpit.
 
 ## Level trees: `*.TRE` in `BIN.LIB`
 

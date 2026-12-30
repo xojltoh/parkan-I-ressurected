@@ -55,19 +55,27 @@ pub struct Speaker {
     known: HashMap<&'static str, Arc<[u8]>>,
     /// Nothing if the game has no files for music, as the version on a disc.
     music: Option<Music>,
+    /// Set by the player, from 0 to 1.
+    pub music_level: f32,
+    pub sound_level: f32,
 }
 
 struct Music {
     folder: PathBuf,
     /// Those played so far, by their files, and how loud they are, from 0 to 1.
     tracks: Vec<(&'static str, Sink, f32)>,
-    muted: bool,
 }
 
 impl Music {
     /// Fades towards the track for a tone. The others keep their place.
-    fn follow(&mut self, stream: &OutputStream, tone: Tone, seconds: f32) -> Result<()> {
-        let wanted = track(tone).filter(|_| !self.muted);
+    fn follow(
+        &mut self,
+        stream: &OutputStream,
+        tone: Tone,
+        level: f32,
+        seconds: f32,
+    ) -> Result<()> {
+        let wanted = track(tone).filter(|_| level > 0.0);
         if let Some(wanted) = wanted
             && self.tracks.iter().all(|(name, ..)| *name != wanted)
         {
@@ -83,7 +91,7 @@ impl Music {
         }
         for (name, sink, volume) in &mut self.tracks {
             *volume = fade(*volume, wanted == Some(*name), seconds);
-            sink.set_volume(*volume * MUSIC_VOLUME);
+            sink.set_volume(*volume * MUSIC_VOLUME * level);
             if *volume > 0.0 { sink.play() } else { sink.pause() }
         }
         Ok(())
@@ -105,23 +113,29 @@ impl Speaker {
             |name: &Option<String>| name.as_ref().map(|name| wave(&archive, name)).transpose();
         let effects = script.sounds.iter().map(read).collect::<Result<_>>()?;
         let folder = find_file(game, "MUSIC")?;
-        let music = folder.map(|folder| Music { folder, tracks: Vec::new(), muted: false });
+        let music = folder.map(|folder| Music { folder, tracks: Vec::new() });
         let space = open_archive(game, "SPWAV.LIB")?;
         let voices = "SPVOICE.LIB";
         let voices = find_file(game, voices)?.map(|_| open_archive(game, voices)).transpose()?;
         let (noises, known) = (Vec::new(), HashMap::new());
-        Ok(Self { stream, archive, effects, noises, film: None, space, voices, known, music })
-    }
-
-    pub fn toggle_music(&mut self) {
-        if let Some(music) = &mut self.music {
-            music.muted = !music.muted;
-        }
+        Ok(Self {
+            stream,
+            archive,
+            effects,
+            noises,
+            film: None,
+            space,
+            voices,
+            known,
+            music,
+            music_level: 1.0,
+            sound_level: 1.0,
+        })
     }
 
     pub fn play_music(&mut self, tone: Tone, seconds: f32) -> Result<()> {
         let Some(music) = &mut self.music else { return Ok(()) };
-        music.follow(&self.stream, tone, seconds)
+        music.follow(&self.stream, tone, self.music_level, seconds)
     }
 
     pub fn play(&self, sound: usize, place: Option<Point>, camera: &Camera) -> Result<()> {
@@ -130,7 +144,7 @@ impl Speaker {
         if volume > SILENCE {
             let sound = Decoder::new(Cursor::new(Arc::clone(data)))
                 .with_context(|| format!("sound {sound}"))?;
-            self.stream.mixer().add(sound.amplify(volume));
+            self.stream.mixer().add(sound.amplify(volume * self.sound_level));
         }
         Ok(())
     }
@@ -144,7 +158,7 @@ impl Speaker {
         }
         let data = Arc::clone(&self.known[name]);
         let sound = Decoder::new(Cursor::new(data)).with_context(|| name)?;
-        self.stream.mixer().add(sound.amplify(volume));
+        self.stream.mixer().add(sound.amplify(volume * self.sound_level));
         Ok(())
     }
 
@@ -156,6 +170,7 @@ impl Speaker {
 
     pub fn pause_film(&self, paused: bool) {
         if let Some(sink) = &self.film {
+            sink.set_volume(self.sound_level);
             if paused { sink.pause() } else { sink.play() }
         }
     }
@@ -186,7 +201,11 @@ impl Speaker {
     pub fn listen(&self, camera: &Camera) {
         for (sink, place) in &self.noises {
             let volume = volume(*place, camera);
-            sink.set_volume(if volume > SILENCE { volume * NOISE_VOLUME } else { 0.0 });
+            sink.set_volume(if volume > SILENCE {
+                volume * NOISE_VOLUME * self.sound_level
+            } else {
+                0.0
+            });
         }
     }
 }

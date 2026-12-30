@@ -219,6 +219,15 @@ pub fn floor_below(scene: &Scene, from: Point) -> Option<f32> {
     highest(solids(scene, column_below(from)), from)
 }
 
+/// The number of the room at a place.
+pub fn room_at(scene: &Scene, from: Point) -> Option<u8> {
+    let floors = scene.grounds.iter().filter_map(|(corners, room)| {
+        let height = height_at(corners, from, 1.0).filter(|&height| height <= from[2])?;
+        Some((height, *room))
+    });
+    floors.max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, room)| room)
+}
+
 /// The floor for someone who may be leaving the level.
 fn ground_below(scene: &Scene, from: Point) -> Option<f32> {
     highest(solids_on_the_way(scene, column_below(from)), from)

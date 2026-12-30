@@ -108,7 +108,7 @@ impl Library {
         let whiteness = Palette::whiteness();
         let (movers, slides) = movers::find(level);
         let lamps = level.objects.iter().filter(|object| LAMPS.contains(&object.kind)).count();
-        let mut scene = Scene { movers, ..Scene::default() };
+        let mut scene = Scene { movers, rooms: level.rooms.clone(), ..Scene::default() };
         for (i, polygon) in level.polygons().enumerate() {
             let name = polygon.texture.as_str();
             let texture = if let Some(&index) = known.get(name) {
@@ -134,6 +134,9 @@ impl Library {
             let slide = slides.get(&i).copied();
             let [a, b, c, d] = level.positions(polygon);
             let triangles = [[a, b, c], [a, c, d]];
+            if let Some(room) = polygon.zones[0].filter(|_| i >= level.walls.len()) {
+                scene.grounds.extend(triangles.map(|corners| (corners, room)));
+            }
             if !polygon.water {
                 scene.solids.extend(triangles.map(|corners| Solid::new(corners, slide)));
             }
@@ -153,11 +156,13 @@ impl Library {
         let lamps = self.sprites(level, &LAMPS, LAMP_SIZE, &LAMP_PICTURES, &mut scene.textures)?;
         let lamp = |sprite| Lamp { sprite: Sprite { glow: true, ..sprite }, broken: false };
         scene.lamps = lamps.into_iter().map(lamp).collect();
-        for (wall, is_ours) in level.screens() {
+        let center = |wall| {
             let [a, _, c, _] = level.positions(wall);
-            let center = std::array::from_fn(|i| f32::midpoint(a[i], c[i]));
-            scene.screens.push(Screen { center, is_ours });
-        }
+            std::array::from_fn(|i| f32::midpoint(a[i], c[i]))
+        };
+        let screen = |(wall, is_ours)| Screen { center: center(wall), is_ours };
+        scene.screens = level.screens().map(screen).collect();
+        scene.healers = level.healers().map(center).collect();
         for object in &level.objects {
             if NOISES.contains(&object.kind) {
                 let number = usize::try_from(object.kind - NOISES.start() + 1)?;

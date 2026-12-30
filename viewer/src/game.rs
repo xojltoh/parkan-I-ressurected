@@ -8,6 +8,7 @@ use crate::scene::{Gate, Scene, Sprite};
 use crate::speech::{Feeling, Speech};
 use crate::walk::{EYE_HEIGHT, obstacle};
 use parkan_formats::image::Palette;
+use parkan_formats::level::Danger;
 use parkan_space::names::ITEM_LIST;
 use parkan_space::random::Random;
 use parkan_space::visit::{Deeds, Stay};
@@ -21,6 +22,11 @@ const BROKEN: i32 = 10;
 /// are guesses.
 const LASER_COST: u32 = 20;
 const RECHARGE: f32 = 12.0;
+/// How long it takes to heal somebody nearly dead, in the original too.
+const HEALING_TIME: f32 = 3.0;
+/// How long somebody can be in a dangerous room for each percent of health.
+/// `WALKER.CFG` has a part in 350 for each 50 ticks.
+const DANGER_TIME: f32 = 50.0 * 3.5 * TICK;
 /// The unit of time in which the game counts speeds and pauses; a guess.
 const TICK: f32 = 1.0 / 12.0;
 const SHOT_LIFE: f32 = 6.0;
@@ -113,9 +119,9 @@ const fn weapon(
 
 pub const WEAPONS: [Weapon; 4] = [
     weapon("LASER", 2000, 13, 3.5, 2.0, 5, 6),
-    weapon("SHOTGUN", 20, 15, 2.5, 5.0, 10, 2),
-    weapon("ROCKETS", 10, 17, 2.0, 15.0, 20, 3),
-    weapon("BIG ROCKETS", 5, 19, 1.5, 30.0, 50, 4),
+    weapon("AMMO", 20, 15, 2.5, 5.0, 10, 2),
+    weapon("BULLETS", 10, 17, 2.0, 15.0, 20, 3),
+    weapon("ROCKETS", 5, 19, 1.5, 30.0, 50, 4),
 ];
 
 /// A sound that something makes, and where, unless it is the player.
@@ -182,16 +188,21 @@ pub struct Game {
     /// What robots say here.
     #[serde(default)]
     pub speech: Speech,
+    #[serde(skip)]
+    condition: Condition,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Player {
     pub health: i32,
-    pub weapon: usize,
+    /// The gun beside the laser. It was 0 in saved games of old.
+    weapon: usize,
     pub ammo: [u32; 4],
     /// Items that have no use yet.
     pub cargo: BTreeMap<usize, u32>,
-    pause: f32,
+    /// Seconds until the laser and the other gun can shoot again.
+    #[serde(default)]
+    pauses: [f32; GUNS],
     charge: f32,
     /// Fades from 1 after a hit.
     pub pain: f32,
@@ -270,10 +281,30 @@ enum Victim {
     Lamp(usize),
 }
 
+/// The player holds the laser and one other gun, each with its own trigger.
+pub const GUNS: usize = 2;
+
 /// What the player wants to do.
 #[derive(Clone, Copy, Default)]
 pub struct Orders {
-    pub fire: bool,
+    pub fire: [bool; GUNS],
+}
+
+/// What a place does to the player.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Influence {
+    pub heals: bool,
+    pub danger: Option<Danger>,
+}
+
+/// How a place has changed the player so far.
+#[derive(Clone, Copy, Default)]
+struct Condition {
+    is_healing: bool,
+    danger: Option<Danger>,
+    /// Seconds in the danger, and parts of a percent that were healed.
+    exposure: f32,
+    healed: f32,
 }
 
 /// The place of someone who can be hit.
@@ -290,10 +321,10 @@ impl Game {
         Self {
             player: Player {
                 health: MAX_HEALTH,
-                weapon: 0,
+                weapon: 1,
                 ammo: [capacity[0], capacity[1], 0, 0],
                 cargo: BTreeMap::new(),
-                pause: 0.0,
+                pauses: [0.0; GUNS],
                 charge: 0.0,
                 pain: 0.0,
             },
@@ -310,6 +341,7 @@ impl Game {
             mood: START_MOOD,
             is_provoked: false,
             crew: None,
+            condition: Condition::default(),
         }
     }
 
@@ -499,9 +531,9 @@ impl Game {
     }
 
     pub fn choose_weapon(&mut self, weapon: usize) {
-        if weapon != self.player.weapon && weapon < WEAPONS.len() {
+        if weapon != self.player.gun() && (1..WEAPONS.len()).contains(&weapon) {
             self.player.weapon = weapon;
-            self.player.pause = self.player.pause.max(0.3);
+            self.player.pauses[1] = self.player.pauses[1].max(0.3);
             self.noises.push(Noise { sound: SWITCH_WEAPON, place: None });
         }
     }
@@ -523,8 +555,10 @@ impl Game {
         self.message.take_if(|(_, left)| *left <= 0.0);
         self.fight = (self.fight - seconds).max(0.0);
         self.player.rest(seconds);
-        if orders.fire && !self.is_over() {
-            self.fire(scene, camera);
+        for (gun, fires) in orders.fire.into_iter().enumerate() {
+            if fires && !self.is_over() {
+                self.fire(gun, scene, camera);
+            }
         }
         let level = self.level.clone();
         let here = Room { level: &level, scene, passage: None };
@@ -550,20 +584,22 @@ impl Game {
         }
     }
 
-    fn fire(&mut self, scene: &Scene, camera: &Camera) {
+    fn fire(&mut self, gun: usize, scene: &Scene, camera: &Camera) {
         let player = &mut self.player;
-        if player.pause > 0.0 {
+        if player.pauses[gun] > 0.0 {
             return;
         }
-        let kind = &WEAPONS[player.weapon];
-        let cost = if player.weapon == 0 { LASER_COST } else { 1 };
-        let Some(left) = player.ammo[player.weapon].checked_sub(cost) else { return };
-        player.ammo[player.weapon] = left;
-        player.pause = kind.pause * TICK;
+        let weapon = player.weapons()[gun];
+        let kind = &WEAPONS[weapon];
+        let cost = if weapon == 0 { LASER_COST } else { 1 };
+        let Some(left) = player.ammo[weapon].checked_sub(cost) else { return };
+        player.ammo[weapon] = left;
+        player.pauses[gun] = kind.pause * TICK;
         let (direction, right) = (camera.forward(), camera.right());
-        // From the hand, but to what is in the middle of the view.
+        // The laser is on the left. From the hand, but to what is in the middle of the view.
         let [x, y, z] = camera.position;
-        let hand = [x + right[0] * 10.0, y + right[1] * 10.0, z - MUZZLE];
+        let side = if gun == 0 { -10.0 } else { 10.0 };
+        let hand = [x + right[0] * side, y + right[1] * side, z - MUZZLE];
         let ahead = |way: f32| std::array::from_fn(|i| camera.position[i] + direction[i] * way);
         let level = self.levels.get(&self.level);
         let robots = level.into_iter().flat_map(working);
@@ -573,7 +609,7 @@ impl Game {
         let target = ahead((hits.fold(1.0, f32::min) * FAR).max(150.0));
         self.noises.push(Noise { sound: kind.sound, place: None });
         self.shots.push(Shot {
-            weapon: player.weapon,
+            weapon,
             position: hand,
             direction: unit(subtract(target, hand)),
             age: 0.0,
@@ -738,6 +774,47 @@ impl Game {
         }
     }
 
+    /// Heals the player or warns of dangers, as the place demands.
+    pub fn feel(&mut self, place: Influence, seconds: f32) {
+        if self.is_over() {
+            return;
+        }
+        let was_healing = std::mem::take(&mut self.condition.is_healing);
+        if place.heals && self.player.health < MAX_HEALTH {
+            if !was_healing {
+                self.say("SHIELD RECOVERING PROCEDURE STARTED");
+                self.noises.push(Noise { sound: HEALED, place: None });
+                self.condition.healed = 0.0;
+            }
+            self.condition.is_healing = true;
+            self.condition.healed += seconds * MAX_HEALTH as f32 / HEALING_TIME;
+            let whole = self.condition.healed as i32;
+            self.condition.healed -= whole as f32;
+            self.player.health = (self.player.health + whole).min(MAX_HEALTH);
+            if self.player.health == MAX_HEALTH {
+                self.say("YOUR SHIELD IS RECOVERED");
+            }
+        }
+        if place.danger != self.condition.danger {
+            (self.condition.danger, self.condition.exposure) = (place.danger, 0.0);
+            if let Some(danger) = place.danger {
+                self.say(warning(danger));
+            }
+        }
+        if place.danger.is_some() {
+            self.condition.exposure += seconds;
+            if self.condition.exposure >= DANGER_TIME {
+                self.condition.exposure -= DANGER_TIME;
+                self.damage_player(1);
+            }
+        }
+    }
+
+    /// The danger of this room, and for how long the player was in it.
+    pub fn danger(&self) -> Option<(Danger, f32)> {
+        self.condition.danger.map(|danger| (danger, self.condition.exposure))
+    }
+
     fn damage_player(&mut self, damage: i32) {
         if self.is_over() {
             return;
@@ -833,8 +910,28 @@ impl Game {
 }
 
 impl Player {
+    /// The gun beside the laser.
+    pub fn gun(&self) -> usize {
+        self.weapon.max(1)
+    }
+
+    pub fn weapons(&self) -> [usize; GUNS] {
+        [0, self.gun()]
+    }
+
+    /// How far each gun is ready to shoot again, from 0 to 1.
+    pub fn readiness(&self) -> [f32; GUNS] {
+        let weapons = self.weapons();
+        std::array::from_fn(|gun| {
+            let pause = WEAPONS[weapons[gun]].pause * TICK;
+            (1.0 - self.pauses[gun] / pause).max(0.0)
+        })
+    }
+
     fn rest(&mut self, seconds: f32) {
-        self.pause = (self.pause - seconds).max(0.0);
+        for pause in &mut self.pauses {
+            *pause = (*pause - seconds).max(0.0);
+        }
         self.pain = (self.pain - seconds * 2.0).max(0.0);
         self.charge += seconds * RECHARGE;
         let whole = self.charge as u32;
@@ -870,6 +967,15 @@ impl Player {
             }
         }
         true
+    }
+}
+
+fn warning(danger: Danger) -> &'static str {
+    match danger {
+        Danger::Chemicals => "DANGEROUS ZONE: CHEMICAL CONTAMINATION!",
+        Danger::Radiation => "DANGEROUS ZONE: RADIOACTIVE CONTAMINATION!",
+        Danger::Heat => "DANGEROUS ZONE: ABNORMAL TEMPERATURE!",
+        Danger::Virus => "DANGEROUS ZONE: VIRUS CONTAMINATION!",
     }
 }
 
@@ -998,9 +1104,9 @@ fn item_name(kind: usize) -> &'static str {
         6 => "SPARE PARTS",
         FUEL => "FUEL: LASER CHARGED",
         REPAIR => "REPAIR KIT",
-        FIRST_AMMO => "SHOTGUN AMMO",
-        27 => "ROCKETS",
-        28 => "BIG ROCKETS",
+        FIRST_AMMO => "MACHINE GUN AMMO",
+        27 => "CANNON BULLETS",
+        28 => "ROCKETS",
         _ => "CARGO",
     }
 }
@@ -1029,7 +1135,8 @@ mod tests {
     }
 
     const CAMERA: Camera = Camera { position: [0.0, 0.0, EYE_HEIGHT], yaw: 0.0, pitch: 0.0 };
-    const FIRE: Orders = Orders { fire: true };
+    const FIRE: Orders = Orders { fire: [true, false] };
+    const FIRE_OTHER: Orders = Orders { fire: [false, true] };
 
     fn game(robots: Vec<Robot>, items: Vec<Item>) -> Game {
         let mut game = Game::new(5, 2);
@@ -1215,17 +1322,53 @@ mod tests {
     }
 
     #[test]
+    fn places_heal_and_hurt() {
+        let mut game = game(Vec::new(), Vec::new());
+        let healer = Influence { heals: true, danger: None };
+        game.feel(healer, 1.0);
+        assert!(game.message().is_none(), "nothing to heal");
+        game.player.health = 1;
+        for _ in 0..14 {
+            game.feel(healer, 0.1);
+        }
+        assert!((40..60).contains(&game.player.health), "{}", game.player.health);
+        for _ in 0..20 {
+            game.feel(healer, 0.1);
+        }
+        assert_eq!(game.player.health, MAX_HEALTH);
+        assert_eq!(game.message(), Some("YOUR SHIELD IS RECOVERED"));
+        let danger = Influence { heals: false, danger: Some(Danger::Heat) };
+        for _ in 0..350 {
+            game.feel(danger, 0.1);
+        }
+        assert_eq!(game.player.health, MAX_HEALTH - 2);
+        assert_eq!(game.danger().map(|(danger, _)| danger), Some(Danger::Heat));
+        game.feel(Influence::default(), 0.1);
+        assert!(game.danger().is_none());
+        game.player.health = 0;
+        game.feel(healer, 10.0);
+        assert!(game.is_over(), "the dead are not healed");
+    }
+
+    #[test]
     fn weapons_need_ammunition_and_time() {
         let mut game = game(Vec::new(), Vec::new());
         game.choose_weapon(1);
-        play(&mut game, &scene(false), FIRE, 2.0);
+        play(&mut game, &scene(false), FIRE_OTHER, 2.0);
         let left = game.player.ammo[1];
         assert!((15..=17).contains(&left), "{left}");
-        play(&mut game, &scene(false), FIRE, 20.0);
+        play(&mut game, &scene(false), FIRE_OTHER, 20.0);
         assert_eq!(game.player.ammo[1], 0);
         assert_eq!(sounds(&game).iter().filter(|&&sound| sound == 15).count(), 20);
-        game.choose_weapon(9);
-        assert_eq!(game.player.weapon, 1);
+        assert_eq!(game.player.ammo[0], WEAPONS[0].capacity, "the laser has its own trigger");
+        for wrong in [0, 9] {
+            game.choose_weapon(wrong);
+            assert_eq!(game.player.gun(), 1);
+        }
+        play(&mut game, &scene(false), Orders { fire: [true; GUNS] }, 0.1);
+        assert!(game.player.ammo[0] < WEAPONS[0].capacity && game.player.readiness()[0] < 1.0);
+        play(&mut game, &scene(false), Orders::default(), 2.0);
+        assert!(game.player.readiness().iter().all(|&ready| ready >= 1.0));
     }
 
     #[test]

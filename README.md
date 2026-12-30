@@ -47,12 +47,19 @@ inside your own ship, too.
 
 | On foot | | | |
 |---|---|---|---|
-| Mouse, W A S D | look, move | Left button | shoot |
-| Space, Shift | jump, run | 1 2 3 4, wheel | weapons |
-| E | computer | H, L | helmet, brightness |
+| Mouse, W A S D | look, move | Left button | laser |
+| Space, Shift | jump, run | Right button | other gun |
+| E | computer | 1 2 3, wheel | machine gun, cannon, rockets |
+| H, L | helmet, brightness | 4 | aim mark |
+
+To take off again, walk through the small door into the cockpit of your ship, or
+use its computer. Your ship also heals you.
+
+During films, Space shows the next one and Escape ends them all.
 
 F5 saves and F9 loads. Escape opens the menu, with ten saved games, which are
-in your own data folder, not in the game folder. F1 shows the keys there.
+in your own data folder, not in the game folder. F1 shows the keys there, and F2
+the options: view, volume, mouse, whole screen and others.
 K turns the music off.
 
 With the name of a station or level, such as `LAB1`, only that is played, and

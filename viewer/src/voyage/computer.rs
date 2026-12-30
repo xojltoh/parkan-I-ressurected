@@ -174,10 +174,7 @@ impl Voyage {
             // Some moons have no other computer.
             let mut news = vec![format!("{}. {}", self.name(stay), stay.news)];
             news.extend(self.notes());
-            if !session.is_at_ship() {
-                news.push("THE COCKPIT IS WHERE YOU CAME IN.".to_owned());
-            }
-            let bar = session.is_at_ship().then_some(words.cockpit);
+            let bar = Some(words.cockpit);
             return Content { news, bar, message, ..Content::default() };
         }
         let special = match stay.secret {
