@@ -34,11 +34,7 @@ const REACH: f32 = 1500.0 + SQUARE / 2.0;
 const STORY: &str = "JUMPER PRICH TIME STATION TELE ARGUS LAB1";
 
 /// Pockets that are left only with the key for that (`Session::get_free`).
-const KNOWN: [&str; 8] = [
-    " 031: 55 places without",
-    " 031b: 4 places without",
-    " mine011: 8 places without",
-    " zone_43: 18 places without",
+const KNOWN: [&str; 4] = [
     " plant03: 1 places without",
     " plant03a: 2 places without",
     " mine05: 2 places without",

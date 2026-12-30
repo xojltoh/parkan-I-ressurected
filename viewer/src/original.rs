@@ -578,6 +578,7 @@ fn the_story_ends_at_its_computers() -> Result<()> {
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn the_space_game_can_be_played() -> Result<()> {
+    use crate::pages::Page;
     use parkan_space::flight::{BodyKind, FUEL};
 
     let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
@@ -625,13 +626,14 @@ fn the_space_game_can_be_played() -> Result<()> {
         voyage.draw_space(&mut frame);
         picture(&format!("space-{step}"), &frame)?;
         voyage.press(&mut session, KeyCode::KeyM)?;
-        voyage.click_right();
         for _ in 0..5 {
             voyage.advance(&mut session, &keys, 0.16)?;
         }
         voyage.draw_space(&mut frame);
         picture(&format!("map-{step}"), &frame)?;
-        ensure!(voyage.displays.find(crate::pages::Page::Map).is_some(), "no map");
+        // A pilot who calls takes its display.
+        let shown = [Page::Map, Page::Connection].map(|page| voyage.displays.find(page));
+        ensure!(shown.iter().any(Option::is_some), "no map");
         voyage.press(&mut session, KeyCode::F7)?;
         let campaign = &mut voyage.state.campaign;
         campaign.flight.player.items[FUEL] = 100_000;
@@ -1428,8 +1430,8 @@ fn the_cockpit_is_clicked() -> Result<()> {
     voyage.click_right();
     ensure!(voyage.displays.page(Side::Left) == Page::Menu, "no way back to the menu");
     click(&mut voyage, [150, 350])?;
-    ensure!(voyage.has_page(), "no star map");
-    voyage.press(&mut session, KeyCode::Escape)?;
+    ensure!(voyage.displays.pages() == [Page::Map, Page::Planet], "no star map");
+    voyage.click_right();
 
     let before = voyage.state.campaign.flight.player.clone();
     voyage.point([90, 440]);
