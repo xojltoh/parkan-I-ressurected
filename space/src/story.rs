@@ -243,12 +243,20 @@ impl Campaign {
 
     /// The lost ship drifts at a star without planets.
     fn lose_wanderer(&mut self) {
-        let empty = |i: &usize| self.map.systems[*i].planets.is_empty() && self.left[*i] == 0;
-        let empty: Vec<_> = self.open().filter(empty).collect();
-        if self.story.wanderer.is_some() || empty.is_empty() {
+        if self.story.wanderer.is_some() {
             return;
         }
-        let system = empty[self.flight.random.below(empty.len())];
+        let is_empty = |i: &usize| self.map.systems[*i].planets.is_empty();
+        let is_new = |i: &usize| is_empty(i) && self.left[*i] == 0;
+        // Any system is better than none.
+        let mut systems: Vec<_> = self.open().filter(is_new).collect();
+        if systems.is_empty() {
+            systems = self.open().filter(is_empty).collect();
+        }
+        if systems.is_empty() {
+            systems = self.open().filter(|&i| i != self.flight.system).collect();
+        }
+        let system = systems[self.flight.random.below(systems.len())];
         self.map.systems[system].clans = vec![2];
         self.story.wanderer = Some(system);
     }
@@ -287,16 +295,20 @@ impl Campaign {
         // One without the planet of the time machine gets one.
         let system = special
             .or_else(|| self.hidden().rev().find(|&i| !self.map.systems[i].planets.is_empty()))?;
-        let machine = self.place_in(self.hidden())?;
+        let first = self.map.systems[system].planets.start;
+        // Nothing else may be on the planet that vanishes.
+        let planets = std::mem::replace(&mut self.map.systems[system].planets, first..first);
+        let Some(machine) = self.place_in(self.hidden()) else {
+            self.map.systems[system].planets = planets;
+            return None;
+        };
         let planets = self.map.systems[machine].planets.clone();
         let machine = planets.start + self.flight.random.below(planets.len());
-        let first = self.map.systems[system].planets.start;
         let planet = self.map.planets.get_mut(first)?;
         (planet.mine, planet.mine_robots, planet.plant, planet.plant_robots) = (0, 0, 0, 0);
         (planet.clan, planet.garrison, planet.defenders) = (8, 2, 25);
         (planet.guards, planet.item) = (0.0, None);
         let there = &mut self.map.systems[system];
-        there.planets = first..first;
         there.clans = vec![2, 6];
         (there.special, there.pirates, there.event, there.pirate_base) = (1, 0, 3, None);
         self.left[system] = 0;

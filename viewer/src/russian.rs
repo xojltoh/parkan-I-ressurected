@@ -190,6 +190,8 @@ const TEXTS: &[(&str, &str)] = &[
     ("THE NEW PILOT IS ON BOARD.", "Новый пилот на борту."),
     ("THE TRANSPORT FLIES HOME.", "Транспорт летит домой."),
     ("THE PILOTS ARE ON BOARD.", "Пилоты на борту."),
+    ("THE SIEGE IS OVER. THE PLANET BELONGS TO THE CLAN OF PARKAN NOW.", "Осада снята. Планета теперь принадлежит клану ПАРКАН."),
+    ("A SHIELD PROTECTS THE PLANET. IT TAKES THE SHIELD PENETRATOR TO LAND.", "Планету защищает щит. Для посадки нужен Пробойник Щита."),
     ("{} BELONGS TO THE CLAN OF PARKAN NOW.", "{} теперь принадлежит клану ПАРКАН."),
     // Things.
     ("MISSILE RM1004", "Ракета RM1004"),
@@ -378,6 +380,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("YOURS", "ваш"),
     ("ENEMIES", "враги"),
     ("NEUTRAL", "нейтральный"),
+    ("NOBODY'S", "ничья"),
     ("FRIENDS", "друзья"),
     ("CLAN {}: {}. FUEL: {}.", "Клан {}: {}. Топливо: {}."),
     ("MINE: {} OF 5, {} ROBOTS. PLANT: {} OF 8, {} ROBOTS. MINERALS {}, ORGANIC {}.", "Шахта: {} из 5, роботов: {}. Завод: {} из 8, роботов: {}. Ресурсы: {}, органика: {}."),

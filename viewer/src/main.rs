@@ -20,6 +20,8 @@ mod options;
 #[cfg(test)]
 mod original;
 mod passage;
+#[cfg(test)]
+mod playthrough;
 mod render;
 mod robot;
 mod russian;

@@ -168,7 +168,7 @@ impl Campaign {
                 if newcomer.builder == 0 { usize::from(natives) } else { CRUISER },
                 |class| usize::from(class).min(CLASSES.len() - 1),
             );
-        let home = nearest_planet(&self.flight, position);
+        let home = self.some_planet();
         let owner = match self.flight.bodies.get(home).map(|body| body.kind) {
             Some(BodyKind::Planet(planet)) => self.map.planets[planet].clan,
             _ => EMPTY,
@@ -214,12 +214,19 @@ impl Campaign {
             cargo,
         }))
     }
-}
 
-/// The star if there are no planets.
-fn nearest_planet(flight: &Flight, place: Vector) -> usize {
-    let planets = flight.bodies.iter().enumerate();
-    let planets = planets.filter(|(_, body)| matches!(body.kind, BodyKind::Planet(_)));
-    let away = |body: &crate::flight::Body| distance(body.position, place);
-    planets.min_by(|a, b| away(a.1).total_cmp(&away(b.1))).map_or(0, |(i, _)| i)
+    /// One with an owner, if there is any, or the star.
+    fn some_planet(&mut self) -> usize {
+        let planet = |body: &crate::flight::Body| match body.kind {
+            BodyKind::Planet(planet) => Some(&self.map.planets[planet]),
+            _ => None,
+        };
+        let bodies = self.flight.bodies.iter().enumerate();
+        let owned = bodies.clone().filter(|(_, body)| planet(body).is_some_and(|p| p.clan < EMPTY));
+        let owned: Vec<_> = owned.map(|(i, _)| i).collect();
+        if owned.is_empty() {
+            return bodies.rev().find(|(_, body)| planet(body).is_some()).map_or(0, |(i, _)| i);
+        }
+        owned[self.flight.random.below(owned.len())]
+    }
 }

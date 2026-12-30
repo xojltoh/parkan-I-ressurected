@@ -2,7 +2,7 @@
 
 use crate::campaign::{Campaign, KEY, LARGE_JUMPER, NoJump, SMALL_JUMPER};
 use crate::contact::Offer;
-use crate::flight::{Body, BodyKind, EMBRYO, FUEL, Role, Target};
+use crate::flight::{Body, BodyKind, EMBRYO, Event, FUEL, PENETRATOR, Role, Target};
 use crate::galaxy::{EMPTY, PARKAN};
 use crate::mission::Task;
 use crate::player::{Choice, Controls, WHOLE};
@@ -211,6 +211,19 @@ fn the_story_can_be_played_to_its_end() {
         campaign.go_back_in_time();
         campaign.jump(hegemount).unwrap();
         let planet = first_planet(&campaign);
+        let there = campaign.flight.bodies[body(&campaign, planet)].clone();
+        let mut approach = |items: u32| {
+            let player = &mut campaign.flight.player;
+            player.items[PENETRATOR] = items;
+            player.position = there.position;
+            player.position[2] -= there.radius * 1.5;
+            player.frame = crate::vector::Frame::default();
+            campaign.advance(&Controls::default());
+            campaign.flight.events.clone()
+        };
+        let events = approach(0);
+        assert!(events.contains(&Event::Shielded), "seed {seed}: {events:?}");
+        assert!(approach(1).iter().any(|event| matches!(event, Event::Landed(_))));
         let stay = land(&mut campaign, planet);
         assert_eq!((stay.world.as_str(), stay.clan), ("STATION", 2));
         let deeds = Deeds { cleared: true, relation: -1000, ..Deeds::default() };
@@ -351,4 +364,102 @@ fn a_call_does_not_change_the_order_of_planets() {
     campaign.choose_planet();
     assert!(matches!(campaign.flight.player.target, Some(Target::Body(_))));
     assert_ne!(campaign.flight.player.target, first);
+}
+
+#[test]
+fn ships_belong_to_whoever_has_their_planet() {
+    let mut campaign = start(5);
+    campaign.flight.relations[3] = -50;
+    for planet in &mut campaign.map.planets[..4] {
+        planet.clan = 3;
+    }
+    campaign.flight.enter(&mut campaign.map, 0);
+    let ships = campaign.flight.ships.values().filter(|ship| ship.role == Role::Transport);
+    assert!(ships.clone().count() > 0 && ships.clone().all(|ship| ship.clan == 3));
+}
+
+#[test]
+fn nobody_pays_for_robots_on_an_empty_planet() {
+    let mut campaign = start(8);
+    let planet = first_planet(&campaign);
+    let there = &mut campaign.map.planets[planet];
+    (there.clan, there.mine, there.mine_robots) = (EMPTY, 0, 0);
+    (there.plant, there.plant_robots) = (0, 0);
+    campaign.stores[planet].stock[FUEL] = 0.0;
+    campaign.flight.player.items[EMBRYO] = 2;
+    let stay = land(&mut campaign, planet);
+    assert_eq!((stay.free, stay.own), (true, false));
+    campaign.sell(&stay, EMBRYO).unwrap();
+    campaign.sell(&stay, EMBRYO).unwrap();
+    let deeds = deeds(&campaign, &stay);
+    campaign.leave(&stay, &deeds);
+    assert_eq!(campaign.map.planets[planet].clan, PARKAN);
+}
+
+#[test]
+fn a_siege_ends_with_the_guards() {
+    let mut campaign = start(5);
+    campaign.flight.player.items[LARGE_JUMPER] = 1;
+    campaign.story.step = 10;
+    campaign.tell();
+    let planet = campaign.story.besieged.unwrap();
+    campaign.flight.player.items[FUEL] = 100_000;
+    campaign.jump(campaign.map.planets[planet].system).unwrap();
+    let stay = land(&mut campaign, planet);
+    assert_eq!((stay.world.as_str(), stay.clan, stay.own), ("PRICH", 2, false));
+    campaign.map.planets[planet].guards = 0.0;
+    let stay = land(&mut campaign, planet);
+    assert_eq!((stay.world.as_str(), stay.own), ("PRICH", true));
+    assert!(stay.finds.contains(&(PENETRATOR, 1)));
+}
+
+#[test]
+fn the_story_begins_without_the_caller_too() {
+    let mut campaign = start(5);
+    campaign.map.systems[campaign.flight.system].event = crate::script::RESCUE;
+    let ships = campaign.flight.ships.iter();
+    let mut ships = ships.filter(|(_, ship)| ship.role == Role::Transport);
+    let id = *ships.next().unwrap().0;
+    let stay = campaign.board(id).unwrap();
+    assert!(stay.news.contains("LOOKING FOR JUMPER"), "{}", stay.news);
+    assert_eq!(campaign.story.step, 1);
+}
+
+#[test]
+fn the_time_machine_does_not_vanish_with_hegemount() {
+    for seed in (1..400).step_by(2) {
+        let mut campaign = start(seed);
+        campaign.flight.player.items[LARGE_JUMPER] = 1;
+        campaign.story.step = 11;
+        campaign.tell();
+        let machine = campaign.story.time_machine.unwrap();
+        let system = campaign.map.planets[machine].system;
+        assert_ne!(Some(system), campaign.story.vanished, "seed {seed}");
+        assert!(campaign.map.systems[system].planets.contains(&machine), "seed {seed}");
+    }
+}
+
+#[test]
+fn the_wanderer_is_somewhere_even_if_all_empty_stars_are_known() {
+    let mut campaign = start(5);
+    campaign.left.fill(1);
+    campaign.story.step = 7;
+    campaign.tell();
+    assert!(campaign.story.wanderer.is_some());
+}
+
+#[test]
+fn finds_are_used_up() {
+    let mut campaign = start(5);
+    campaign.story.step = 7;
+    let items = &mut campaign.flight.player.items;
+    for item in [15, 17, 18, 19, 20, 22] {
+        items[item] = 1;
+    }
+    let planet = first_planet(&campaign);
+    let stay = land(&mut campaign, planet);
+    let deeds = deeds(&campaign, &stay);
+    campaign.leave(&stay, &deeds);
+    let items = &campaign.flight.player.items;
+    assert_eq!([15, 17, 18, 19, 20, 22].map(|item| items[item]), [0, 0, 0, 0, 1, 1]);
 }

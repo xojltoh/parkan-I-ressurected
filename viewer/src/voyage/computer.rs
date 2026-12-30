@@ -7,6 +7,7 @@ use anyhow::Result;
 use parkan_space::campaign::Campaign;
 use parkan_space::economy::CORPSE;
 use parkan_space::flight::{EMBRYO, HATE};
+use parkan_space::galaxy::EMPTY;
 use parkan_space::names;
 use parkan_space::visit::{self, Secret, Stay};
 use winit::keyboard::KeyCode;
@@ -207,7 +208,7 @@ impl Voyage {
             pay,
         });
         Trade {
-            free: stay.own,
+            free: stay.free,
             goods: goods.collect(),
             cash: campaign.fuel(),
             balance: i64::from(campaign.fuel()) - i64::from(before.fuel()),
@@ -226,6 +227,7 @@ impl Voyage {
             let (planet, store) = (&campaign.map.planets[number], &campaign.stores[number]);
             let relation = campaign.flight.relations[usize::from(stay.clan)];
             let attitude = match relation {
+                _ if planet.clan == EMPTY => "NOBODY'S",
                 _ if stay.own => "YOURS",
                 ..HATE => "ENEMIES",
                 HATE..=5 => "NEUTRAL",

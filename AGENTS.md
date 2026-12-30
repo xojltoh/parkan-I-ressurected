@@ -47,7 +47,9 @@ also run the tests that need an original installation:
 - `russian.rs` texts for the Russian edition; a new text needs a line there
 - `assets.rs` pictures and models of what moves; `hud.rs`, `sound.rs`
 
-`original.rs` plays all levels of a real installation without a window.
+`original.rs` plays all levels of a real installation without a window;
+`playthrough.rs` plays whole campaigns, from many seeds (`SEEDS=500`, and
+`LOGS=folder` for what happened in each).
 
 ## Code map (`space/src`)
 

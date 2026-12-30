@@ -159,6 +159,7 @@ mod voice {
     pub const CALLED: Sound = ("VOICE12.WAV", 0.8);
     pub const JUMP: Sound = ("VOICE14.WAV", 0.8);
     pub const TIME_MACHINE: Sound = ("VOICE15.WAV", 0.8);
+    pub const SHIELDED: Sound = ("VOICE16.WAV", 0.8);
     pub const WON: Sound = ("VOICE17.WAV", 0.8);
     pub const DAMAGED: Sound = ("VOICE18.WAV", 0.8);
 }
@@ -197,7 +198,7 @@ pub struct Voyage {
     is_mourned: bool,
 }
 
-fn read_scenes(game: &Path) -> Result<Vec<Vec<scenario::Event>>> {
+pub fn read_scenes(game: &Path) -> Result<Vec<Vec<scenario::Event>>> {
     let archive = open_archive(game, "SPSCENAR.LIB")?;
     let language = if is_russian(game)? { 'R' } else { 'E' };
     let read = |number: usize| {
@@ -420,6 +421,12 @@ impl Voyage {
                     if self.messages.iter().all(|(text, _)| text != "D: DOCK") {
                         self.say("D: DOCK");
                     }
+                    None
+                }
+                Event::Shielded => {
+                    self.say(
+                        "A SHIELD PROTECTS THE PLANET. IT TAKES THE SHIELD PENETRATOR TO LAND.",
+                    );
                     None
                 }
                 Event::DroneBack => {
@@ -802,6 +809,7 @@ fn sound(event: &Event, ear: Vector) -> Option<Sound> {
         Event::MissionOver(true) => return Some(voice::MISSION_DONE),
         Event::MissionOver(false) => return Some(voice::MISSION_FAILED),
         Event::Won => return Some(voice::WON),
+        Event::Shielded => return Some(voice::SHIELDED),
         Event::Called(_) => return Some(voice::CALLED),
         Event::Protest(_) | Event::Visit(..) | Event::MayDock(_) => return None,
     };

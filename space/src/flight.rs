@@ -17,6 +17,8 @@ pub const ORBIT_UNIT: f64 = 1000.0;
 pub const CLANS: usize = 10;
 pub const ITEMS: usize = 26;
 pub const EMBRYO: usize = 6;
+/// Opens shields of planets.
+pub const PENETRATOR: usize = 25;
 const CORPSE: usize = 7;
 pub const FUEL: usize = 8;
 pub const PIRATES: u8 = 2;
@@ -160,6 +162,8 @@ pub struct Capsule {
 /// What happened, for those who show and play it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// A planet cannot be landed on.
+    Shielded,
     /// A place, how large, and how many pieces fly off.
     Explosion(Vector, f64, usize),
     /// A ship comes or goes: where, and how large.
@@ -292,9 +296,11 @@ impl Flight {
             })
             .collect();
         for &(body, planet) in &planets {
+            // They belong to whoever has the planet.
+            let clan = map.planets[planet].clan;
             match map.planets[planet].governor {
-                EMPTY => self.launch(body, usize::from(EMPTY), Role::Orbiter, 0),
-                class => self.launch(body, usize::from(class), Role::Transport, 0),
+                EMPTY => self.launch(body, usize::from(EMPTY), clan, Role::Orbiter, 0),
+                class => self.launch(body, usize::from(class), clan, Role::Transport, 0),
             }
         }
         let system = &map.systems[self.system];
@@ -304,21 +310,14 @@ impl Flight {
         }
         for (i, &(body, _)) in (0..system.pirates).zip(planets.iter().cycle()) {
             let class = fighters[self.random.below(fighters.len())];
-            self.launch(body, usize::from(class), Role::Pirate, i);
+            self.launch(body, usize::from(class), PIRATES, Role::Pirate, i);
         }
     }
 
     /// Puts a ship near a body, some places aside from others.
-    fn launch(&mut self, home: usize, class: usize, role: Role, aside: u8) {
+    fn launch(&mut self, home: usize, class: usize, clan: u8, role: Role, aside: u8) {
         let body = &self.bodies[home];
         let (near, own_radius) = (body.position, body.radius);
-        let clan = match (role, class) {
-            (Role::Pirate, _) => PIRATES,
-            (_, 6) => 6,
-            // Whoever owns the planet is told by who asked for guards.
-            (Role::Guard, class) => class.to_le_bytes()[0],
-            _ => PARKAN,
-        };
         let row = f64::from(aside) * 1000.0;
         let above = 1000.0 + f64::from(self.random.below_f32(1000));
         let (offset, target, maneuver) = match role {
@@ -387,7 +386,7 @@ impl Flight {
         self.meet_mines();
         self.collect_capsules();
         self.meet_ships(controls.dock);
-        self.meet_bodies();
+        self.meet_bodies(map.systems[self.system].special > 0);
         if self.tick.is_multiple_of(REPAIR_TIME) {
             for ship in self.ships.values_mut() {
                 if ship.damage & damage::REPAIR == 0 && ship.hull < CLASSES[ship.class].hull {
@@ -411,7 +410,7 @@ impl Flight {
             let mut called = 0;
             while called < MAX_GUARDS && planet.guards >= 1.0 {
                 planet.guards -= 1.0;
-                self.launch(body, usize::from(planet.clan), Role::Guard, called);
+                self.launch(body, usize::from(planet.clan), planet.clan, Role::Guard, called);
                 called += 1;
             }
         }
@@ -662,7 +661,9 @@ impl Flight {
         }
     }
 
-    fn meet_bodies(&mut self) {
+    /// Nobody lands on a planet with a shield without the thing that opens it
+    /// (`42c668`).
+    fn meet_bodies(&mut self, is_shielded: bool) {
         for (i, body) in self.bodies.iter().enumerate() {
             let away = subtract(body.position, self.player.position);
             let ahead = crate::vector::dot(away, self.player.frame.ahead) > 0.0;
@@ -673,6 +674,17 @@ impl Flight {
                 }
                 BodyKind::Star => {}
                 _ if ahead && length(away) < body.radius * LANDING => {
+                    if is_shielded && self.player.items[PENETRATOR] == 0 {
+                        // Back where it came from.
+                        let frame = &mut self.player.frame;
+                        frame.right = scale(frame.right, -1.0);
+                        frame.ahead = scale(frame.ahead, -1.0);
+                        let step = scale(frame.ahead, body.radius * 1.1);
+                        self.player.position = add(self.player.position, step);
+                        self.player.stop_autopilot();
+                        self.events.push(Event::Shielded);
+                        return;
+                    }
                     self.events.push(Event::Landed(i));
                     self.player.throttle = 0;
                     self.player.speed = 0;

@@ -4,7 +4,7 @@
 use crate::campaign::{Campaign, KEY, LARGE_JUMPER, SMALL_JUMPER};
 use crate::contact::LAST_NEWS;
 use crate::economy::{self, CORPSE, FIRST_RARE, GEOLOGIST, SCIENTIST};
-use crate::flight::{BodyKind, CLANS, EMBRYO, Event, FUEL, HATE, ITEMS, ShipId, damage};
+use crate::flight::{BodyKind, CLANS, EMBRYO, Event, FUEL, HATE, ITEMS, Role, ShipId, damage};
 use crate::galaxy::{EMPTY, PARKAN};
 use crate::mission::{Mission, Task};
 use crate::names::ITEM_LIST;
@@ -55,6 +55,9 @@ pub struct Stay {
     pub clan: u8,
     /// Whether everything there belongs to the player.
     pub own: bool,
+    /// Whether nothing costs anything there, as nobody asks for fuel.
+    #[serde(default)]
+    pub free: bool,
     pub robots: u32,
     /// Things that lie around, and how many of each.
     pub finds: Vec<(usize, u32)>,
@@ -98,6 +101,11 @@ impl NoDeal {
     }
 }
 
+/// The player's own clan, the base and nobody ask for no fuel.
+fn is_free(clan: u8) -> bool {
+    matches!(clan, 6 | PARKAN | EMPTY)
+}
+
 impl Campaign {
     /// Goes down to a planet or moon.
     pub fn land(&mut self, body: usize) -> Option<Stay> {
@@ -111,6 +119,7 @@ impl Campaign {
     fn land_on_planet(&mut self, body: usize, number: usize) -> Stay {
         let now = self.flight.time;
         self.stores[number].grow(&mut self.map.planets[number], now);
+        self.free_planet(body, number);
         let event = self.map.systems[self.flight.system].event;
         let planet = &mut self.map.planets[number];
         let has_jumper = planet.item.map(usize::from) == Some(SMALL_JUMPER);
@@ -172,7 +181,8 @@ impl Campaign {
         for (pay, price) in pays.iter_mut().zip(prices) {
             *pay = (*pay).min(price);
         }
-        if own {
+        let free = is_free(planet.clan);
+        if free {
             (prices, pays) = ([0; ITEMS], [0; ITEMS]);
         }
         let store = &self.stores[number];
@@ -195,6 +205,7 @@ impl Campaign {
             world,
             clan,
             own,
+            free,
             robots,
             finds,
             news,
@@ -202,6 +213,19 @@ impl Campaign {
             pays,
             mission,
             secret,
+        }
+    }
+
+    /// The planet under siege belongs to the player when its guards are beaten
+    /// (`416652`).
+    fn free_planet(&mut self, body: usize, number: usize) {
+        let planet = &mut self.map.planets[number];
+        let is_guarded = planet.guards >= 1.0
+            || self.flight.ships.values().any(|ship| ship.role == Role::Guard && ship.home == body);
+        if self.story.besieged == Some(number) && planet.clan != PARKAN && !is_guarded {
+            (planet.clan, planet.garrison) = (PARKAN, PARKAN);
+            self.flight.events.push(Event::Won);
+            self.say("THE SIEGE IS OVER. THE PLANET BELONGS TO THE CLAN OF PARKAN NOW.");
         }
     }
 
@@ -229,6 +253,7 @@ impl Campaign {
             world,
             clan: crate::flight::PIRATES,
             own: false,
+            free: false,
             robots,
             finds: if fuel > 0 { vec![(FUEL, fuel)] } else { Vec::new() },
             news: format!("FUEL OF THE PLANETS. {}.", known.join("; ")),
@@ -243,14 +268,17 @@ impl Campaign {
     pub fn board(&mut self, id: ShipId) -> Option<Stay> {
         let ship = self.flight.ships.get(&id)?.clone();
         let wanderer = ship.class == Self::wanderer_class();
-        let rescue =
-            self.script.as_ref().is_some_and(|script| script.number == crate::script::RESCUE);
+        // Where a game starts, everybody knows how it goes on (`4186a5`).
+        let begins = self.map.systems[self.flight.system].event == crate::script::RESCUE
+            && self.story.step == 0;
         let from_script = self.is_from_script(id);
         let news = if wanderer {
             self.note(KOSTIN.to_owned());
             KOSTIN.to_owned()
-        } else if rescue && from_script && ship.role == crate::flight::Role::Transport {
-            self.trigger(crate::script::RESCUE, 6);
+        } else if begins {
+            if from_script && ship.role == Role::Transport {
+                self.trigger(crate::script::RESCUE, 6);
+            }
             // There is nothing more to be heard from them.
             self.map.systems[self.flight.system].event = 0;
             self.tell()
@@ -300,7 +328,8 @@ impl Campaign {
             place: Place::Ship(id),
             world: format!("SHIP{}", ship.class.min(10)),
             clan: ship.clan.min(8),
-            own: ship.clan == PARKAN,
+            own: is_free(ship.clan),
+            free: is_free(ship.clan),
             robots,
             finds,
             news,
@@ -318,6 +347,7 @@ impl Campaign {
             world: "PARKAN".to_owned(),
             clan: PARKAN,
             own: true,
+            free: true,
             robots: 0,
             finds: Vec::new(),
             news: self.services(),
@@ -330,7 +360,9 @@ impl Campaign {
 
     /// Back to the ship, after what happened below.
     pub fn leave(&mut self, stay: &Stay, deeds: &Deeds) {
-        if let Some(relation) = self.flight.relations.get_mut(usize::from(stay.clan)) {
+        // Robots of friends are friends whatever happens.
+        let relation = self.flight.relations.get_mut(usize::from(stay.clan));
+        if let Some(relation) = relation.filter(|_| !stay.own) {
             *relation = deeds.relation;
         }
         for &(item, count) in &deeds.taken {
@@ -425,9 +457,6 @@ impl Campaign {
             planet.clan = PARKAN;
             planet.garrison = PARKAN;
             planet.guards = 0.0;
-            if self.story.besieged == Some(number) {
-                self.story.besieged = None;
-            }
             let name = crate::names::body(
                 &self.map,
                 &self.flight.bodies[match stay.place {
@@ -557,7 +586,7 @@ impl Campaign {
         let planet = &self.map.planets[Self::colony(stay)?];
         let worn: i32 = self.flight.player.systems.iter().map(|value| WHOLE - value).sum();
         let anger = economy::anger(self.flight.relations[usize::from(planet.clan).min(CLANS - 1)]);
-        let price = if stay.own { 0 } else { worn.unsigned_abs() * PART_PRICE * anger };
+        let price = if stay.free { 0 } else { worn.unsigned_abs() * PART_PRICE * anger };
         (planet.plant > 0 && planet.plant_robots > 0 && worn > 0).then_some(price)
     }
 

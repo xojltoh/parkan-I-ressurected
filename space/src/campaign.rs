@@ -37,7 +37,7 @@ pub struct Campaign {
     /// When the player left each system; 0 if never there.
     pub left: Vec<u64>,
     /// Until when nobody in a system knows anything new.
-    pub(crate) informed: Vec<u64>,
+    pub informed: Vec<u64>,
     pub story: Story,
     pub mission: Option<Mission>,
     pub contact: Option<Contact>,
@@ -256,6 +256,12 @@ impl Campaign {
     pub fn jump(&mut self, system: usize) -> Result<(), NoJump> {
         let cost = self.can_jump(system)?;
         self.flight.player.items[FUEL] -= cost;
+        if self.flight.player.items[KEY] > 0
+            && self.story.teleport_system(&self.map) == Some(system)
+        {
+            // It opens the way once.
+            self.flight.player.items[KEY] = 0;
+        }
         self.flight.time += u64::from(cost);
         // Everybody forgets and forgives a little.
         for relation in &mut self.flight.relations[..=6] {
@@ -329,7 +335,16 @@ impl Campaign {
         let items = &mut self.flight.player.items;
         // Three parts of the lost ship make one that opens the shield.
         if [15, 18, 20].iter().all(|&item| items[item] > 0) && !self.story.wanderer_known() {
+            (items[15], items[18]) = (0, 0);
             self.locate_wanderer();
+        }
+        // A better gun takes the place of the others.
+        let items = &mut self.flight.player.items;
+        if items[22] > 0 {
+            items[19] = 0;
+        }
+        if items[19] > 0 || items[22] > 0 {
+            items[17] = 0;
         }
     }
 

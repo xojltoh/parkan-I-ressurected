@@ -18,6 +18,8 @@ Addresses are of functions there. What differs is said below each part.
   (`41a480`). For systems the player was away from, this is made up for: one
   visit of each ship for every 520000/270 seconds times planets.
 - A planet without anybody belongs to whoever brings robots or breaks the last.
+  Nothing costs anything there, nor on planets and ships of clans 6 and 7
+  (`455934`).
 
 ## Jumps (`4156a0`)
 
@@ -34,6 +36,7 @@ the price. A hit costs 3, a payment brings 2, a mission 10 or costs 5.
 
 Orbiting ships sell the next part of the story for (100 - relation) times its
 number, at least 5, and then nothing new in this system for 36000 seconds.
+A ship is of the clan that has its planet (`4285f0`).
 Transports sell the most precious thing on board, pirates want fuel for peace.
 
 ## Missions (`41c9b0`, `41e0e0`)
@@ -53,6 +56,17 @@ Hegemount is found, but the time is over: with the key from the meeting at
 that star, the time machine leads back. Behind him is the teleport to the
 second map (`STARSEC1.DBN`) with the base Argus.
 
+- The besieged planet is free when its guards are beaten and the player lands
+  (`416652`).
+- Planets of Hegemount and Argus have a shield: without the shield penetrator
+  the ship is thrown back (`42c668`).
+- Things are used up: two of the three parts when the Wanderer is found, the
+  weaker guns by a better one (`421060`), the key by the jump to the teleport.
+
+Different from the original: the news of the teleport comes after the fight
+with Hegemount, not on landing, and news aboard ships counts when the player
+comes aboard, not when the computer is read.
+
 ## Meetings (`421220`)
 
 `SCENAE01` to `05` run in systems whose event has the number. The first, with
@@ -66,7 +80,9 @@ Whoever says a line within reach of the radar becomes the target: the ship is
 seen on the left display and the pilot on the right one. The autopilot keeps
 its course. The second number in the list of clans of a system is not a clan,
 but the class of its large ships (7 to 9), which transports of a meeting have
-(`4016b8`); they belong to the clan of the nearest planet (`428937`).
+(`4016b8`); they belong to the clan of some planet there (`421220`).
+If the pirates are faster than the player, any other ship there tells the first
+news (`4186a5`).
 
 ## Landing (`416320`)
 
