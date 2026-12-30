@@ -2,7 +2,9 @@
 
 use crate::class::CLASSES;
 use crate::flight::{Event, Flight, HATE, Maneuver, Owner, Role, Ship, ShipId, Target, damage};
-use crate::vector::{Vector, across, add, distance, dot, length, scale, subtract, turn, unit};
+use crate::vector::{
+    Vector, across, across_corners, add, distance, dot, length, scale, subtract, turn, unit,
+};
 
 // How far ships turn in a tick.
 const TURN: f64 = 0.044_7;
@@ -12,6 +14,8 @@ const DRIFT_TURN: f64 = 0.014_1;
 const CLOSE: f64 = 500.0;
 const CHASE: f64 = 2100.0;
 const GUN_RANGE: std::ops::RangeInclusive<f64> = 100.0..=2400.0;
+/// Where the shots of all barrels of a ship meet (`42dc27`).
+const BARRELS_MEET: f64 = 3000.0;
 /// How exactly they aim.
 const AIM: f64 = 40.0;
 /// Fights without a shot for so long are left for a while.
@@ -70,7 +74,9 @@ fn decide(flight: &Flight, ship: &mut Ship) {
                 ship.attacking = false;
             }
         }
-        Role::Transport | Role::Orbiter => ship.attacking &= hates,
+        Role::Transport | Role::Orbiter => {
+            ship.attacking &= hates || matches!(ship.target, Some(Target::Ship(_)));
+        }
         Role::Drone => {
             if ship.target.is_none() && ship.maneuver == Maneuver::Free {
                 ship.maneuver = Maneuver::Return;
@@ -119,6 +125,7 @@ fn heading(flight: &Flight, ship: &mut Ship, place: Option<Vector>) -> Vector {
             change(ship, class.fastest);
             ahead
         }
+        Maneuver::Straight => ahead,
         Maneuver::Return => {
             change(ship, class.fastest);
             turn(ahead, unit(subtract(flight.player.position, ship.position)), 2.0 * TURN)
@@ -131,7 +138,7 @@ fn heading(flight: &Flight, ship: &mut Ship, place: Option<Vector>) -> Vector {
             let way = subtract(place, ship.position);
             let away = length(way);
             let fights = matches!(ship.target, Some(Target::Player | Target::Ship(_)));
-            if !fights || away >= CLOSE {
+            if !fights || across_corners(way) >= CLOSE {
                 change(ship, if fights && away < CHASE { class.cruise } else { class.fastest });
                 if !fights {
                     ship.speed = ship.speed.min(class.cruise);
@@ -174,8 +181,10 @@ fn shoot(flight: &mut Flight, id: ShipId, ship: &mut Ship, place: Vector) {
         let start = (ship.position, ahead, ship.speed);
         flight.fire_missile(Owner::Ship(id), class.missile, ship.target, start);
     } else {
+        let meeting = add(ship.position, scale(ahead, BARRELS_MEET));
         for part in class.barrels {
             let from = add(ship.position, scale(ship.frame.right, part * class.size));
+            let ahead = unit(subtract(meeting, from));
             flight.shoot(Owner::Ship(id), class.gun, from, ahead, ship.speed);
         }
         flight.events.push(Event::Gun(ship.position));
@@ -195,7 +204,7 @@ pub(crate) fn lose_target(ship: &mut Ship, hates: bool) {
             ship.attacking = false;
             ship.speed = 0;
         }
-        Role::Pirate if !hates => {
+        Role::Pirate | Role::Transport if !hates => {
             ship.attacking = false;
             ship.target = Some(Target::Body(ship.home));
         }

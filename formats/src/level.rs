@@ -34,6 +34,9 @@ pub struct Level {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Room {
+    /// What it is used for: up to 10 a shop of the plant, from 21 to 30 a shaft
+    /// of the mine, from 31 to 40 a store of fuel.
+    pub kind: i16,
     pub danger: Option<Danger>,
 }
 
@@ -153,7 +156,7 @@ impl Room {
             71..=80 => Some(Danger::Virus),
             _ => None,
         };
-        Ok(Self { danger })
+        Ok(Self { kind, danger })
     }
 }
 

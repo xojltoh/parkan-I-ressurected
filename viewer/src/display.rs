@@ -1,7 +1,7 @@
 //! The two displays below the window and the panel above it. From `4098a0` and
 //! `410ba0` in `PARKAN.EXE`.
 
-use crate::hud::{GREEN, YELLOW, dot, paint, paint_at, sprite, text};
+use crate::hud::{GREEN, YELLOW, dot, paint, paint_at, sprite, text, width};
 use crate::render::Frame;
 use anyhow::{Context, Result, ensure};
 use parkan_formats::archive::Archive;
@@ -81,10 +81,11 @@ const OWN: usize = LOOKS.len() - 1;
 
 pub struct Screens {
     backs: [Sprite; 2],
-    lamps: [Sprite; 2],
+    /// For each display, dark and lit.
+    lamps: [[Sprite; 2]; 2],
     ships: Vec<Vec<Sprite>>,
     gauge: Vec<Sprite>,
-    scanner: Sprite,
+    scanners: [Sprite; 2],
     columns: Vec<Sprite>,
     panel: Panel,
 }
@@ -118,11 +119,18 @@ impl Screens {
                 .iter()
                 .map(|look| ship(archive, letter, look.first))
                 .collect::<Result<_>>()?,
-            lamps: [picture("KABEX8")?, picture("KABEX7")?],
+            lamps: [
+                [picture("KABEX6")?, picture("KABEX8")?],
+                [picture("KABEX7")?, picture("KABEX9")?],
+            ],
             gauge: (0..=FULL_GAUGE)
                 .map(|i| picture(&format!("DEFEN{i:02}")))
                 .collect::<Result<_>>()?,
-            scanner: picture(if is_russian { "LDELER02" } else { "LDELEM02" })?,
+            scanners: if is_russian {
+                [picture("LDELER01")?, picture("LDELER02")?]
+            } else {
+                [picture("LDELEM01")?, picture("LDELEM02")?]
+            },
             columns: (7..11).map(|i| picture(&format!("LDELEM{i:02}"))).collect::<Result<_>>()?,
             panel: Panel {
                 back: picture(if is_russian { "UPPANR01" } else { "UPPAN01" })?,
@@ -134,21 +142,35 @@ impl Screens {
         })
     }
 
-    pub fn backs(&self, frame: &mut Frame, palette: &Palette) {
-        // The lamp of the left display is lit, whose pages can be changed.
-        self.backs.iter().chain(&self.lamps).for_each(|back| paint(frame, back, palette));
+    /// The lamp of the display that keys are about is lit.
+    pub fn lamps(&self, frame: &mut Frame, palette: &Palette, active: Side) {
+        for side in Side::BOTH {
+            let lamp = &self.lamps[side as usize][usize::from(side == active)];
+            paint(frame, lamp, palette);
+        }
     }
 
-    pub fn own_ship(&self, frame: &mut Frame, palette: &Palette, player: &Player) {
+    pub fn back(&self, frame: &mut Frame, palette: &Palette, side: Side) {
+        paint(frame, &self.backs[side as usize], palette);
+    }
+
+    /// Whether a place is on the glass of a display.
+    pub fn covers(&self, side: Side, [x, y]: [usize; 2]) -> bool {
+        let back = &self.backs[side as usize];
+        let corner = [back.left, back.top].map(|edge| usize::try_from(edge).unwrap_or(0));
+        let (x, y) = (x.wrapping_sub(corner[0]), y.wrapping_sub(corner[1]));
+        x < back.width && y < back.height && back.pixels[y * back.width + x].is_some()
+    }
+
+    pub fn own_ship(&self, frame: &mut Frame, palette: &Palette, player: &Player, side: Side) {
         let is_broken = |part: usize| player.systems[PARTS_OF_PLAYER[part]] <= FAILING;
-        self.ship(frame, palette, OWN, [LEFT, TOP], player.shield, is_broken);
+        self.ship(frame, palette, OWN, [side.left(), TOP], player.shield, is_broken);
     }
 
     pub fn other_ship(&self, frame: &mut Frame, palette: &Palette, ship: &Ship, side: Side) {
         // The reactor has no picture.
         let is_broken = |part: usize| ship.damage & 2 << part != 0;
-        let left = if side == Side::Left { LEFT } else { RIGHT + INDENT };
-        let corner = [left, TOP - RAISED];
+        let corner = [side.left(), TOP - RAISED];
         self.ship(frame, palette, ship.class, corner, ship.hull, is_broken);
     }
 
@@ -177,16 +199,20 @@ impl Screens {
     }
 
     /// What a planet is like, and its size.
-    pub fn planet(&self, frame: &mut Frame, palette: &Palette, planet: &Planet) {
-        paint_at(frame, &self.scanner, [458, 344], palette);
+    pub fn planet(&self, frame: &mut Frame, palette: &Palette, planet: &Planet, side: Side) {
+        let (corner, columns) = match side {
+            Side::Left => ([22, 344], [33, 50, 67, 85]),
+            Side::Right => ([458, 344], [469, 486, 503, 521]),
+        };
+        paint_at(frame, &self.scanners[side as usize], corner, palette);
         let values = [planet.temperature, planet.pressure, planet.organic, planet.minerals];
-        for ((column, value), x) in self.columns.iter().zip(values).zip([469, 486, 503, 521]) {
+        for ((column, value), x) in self.columns.iter().zip(values).zip(columns) {
             for i in 0..usize::from(value).min(SCALE) {
                 paint_at(frame, column, [x, TOP + 61 - 2 * i], palette);
             }
         }
         let radius = (planet.radius / LARGEST_PLANET * 40.0) as i32 / MERIDIANS * MERIDIANS;
-        globe(frame, [579.0, 360.0], radius.min(36));
+        globe(frame, [(side.left() + 111) as f64, 360.0], radius.min(36));
     }
 
     pub fn panel(&self, frame: &mut Frame, palette: &Palette, player: &Player) {
@@ -274,6 +300,42 @@ pub enum Side {
     Right,
 }
 
+impl Side {
+    pub const BOTH: [Self; 2] = [Self::Left, Self::Right];
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+
+    /// Where the mouse belongs to the display: left, top, right and bottom.
+    pub fn area(self) -> [usize; 4] {
+        match self {
+            Self::Left => [6, 311, 193, 460],
+            Self::Right => [451, 311, 636, 460],
+        }
+    }
+
+    pub fn holds(self, [x, y]: [usize; 2]) -> bool {
+        let [left, top, right, bottom] = self.area();
+        (left..=right).contains(&x) && (top..=bottom).contains(&y)
+    }
+
+    /// Where pictures begin.
+    fn left(self) -> usize {
+        match self {
+            Self::Left => LEFT,
+            Self::Right => RIGHT + INDENT,
+        }
+    }
+
+    pub fn middle(self) -> [usize; 2] {
+        [self.left() + 70, TOP + 65]
+    }
+}
+
 /// Pictures of what is aboard: 13 files, with two things side by side in each.
 pub struct Goods {
     pictures: Vec<Sprite>,
@@ -305,22 +367,30 @@ impl Goods {
         font: &Font,
         player: &Player,
         item: usize,
+        side: Side,
     ) {
-        paint_at(frame, &self.pictures[item], [LEFT + 10, TOP - 13], palette);
-        left(frame, font, 0, YELLOW, ITEM_LIST[item].name);
+        paint_at(frame, &self.pictures[item], [side.left() + 10, TOP - 13], palette);
+        say(frame, font, side, 0, YELLOW, ITEM_LIST[item].name);
         let count = format!("{:02}", player.items[item]);
-        text(frame, font, [LEFT + 150 - 6 * count.len(), TOP], YELLOW, &count);
+        let left = if side == Side::Left { LEFT } else { RIGHT };
+        text(frame, font, [left + 150 - 6 * count.len(), TOP], YELLOW, &count);
     }
 }
 
-/// Text on the left display, which leans to the left.
-pub fn left(frame: &mut Frame, font: &Font, line: usize, color: u32, words: &str) {
-    text(frame, font, [LEFT - line, TOP + line * LINE], color, words);
+/// Text on a display; the left one leans to the left, the right one to the
+/// right.
+pub fn say(frame: &mut Frame, font: &Font, side: Side, line: usize, color: u32, words: &str) {
+    let left = if side == Side::Left { LEFT - line } else { RIGHT + line };
+    text(frame, font, [left, TOP + line * LINE], color, words);
 }
 
-/// Text on the right display, which leans to the right.
-pub fn right(frame: &mut Frame, font: &Font, line: usize, color: u32, words: &str) {
-    text(frame, font, [RIGHT + line, TOP + line * LINE], color, words);
+/// What a click on the last line does, at both of its ends.
+pub fn button(frame: &mut Frame, font: &Font, side: Side, words: &str) {
+    let line = LINES - 1;
+    let left = if side == Side::Left { LEFT - line } else { RIGHT + line };
+    for x in [left + 6, left + 150 - width(font, words)] {
+        text(frame, font, [x, TOP + line * LINE], GREEN, words);
+    }
 }
 
 /// Below a ship, whose picture reaches down to the last line.

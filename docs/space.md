@@ -17,8 +17,10 @@ Addresses are of functions there. What differs is said below each part.
 - Transports trade what is needed, pirates rob 650 fuel or break robots
   (`41a480`). For systems the player was away from, this is made up for: one
   visit of each ship for every 520000/270 seconds times planets.
-- A planet without anybody belongs to whoever brings robots or breaks the last.
-  Nothing costs anything there, nor on planets and ships of clans 6 and 7
+- A planet may have an embryo, a corpse (1 in 2 each), a geologist (1 in 3), a
+  technologist (4), an engineer (5) and a scientist (8) from the start (`4492d0`).
+  They lie around. Embryos go to work at take-off if nobody takes them.
+- Nothing costs anything there, nor on planets and ships of clans 6 and 7
   (`455934`).
 
 ## Jumps (`4156a0`)
@@ -31,6 +33,20 @@ what they think of the player.
 
 Below -5 a clan is an enemy: it attacks, does not buy, and wants many times
 the price. A hit costs 3, a payment brings 2, a mission 10 or costs 5.
+
+## Who a planet belongs to (`417eae`)
+
+Decided at take-off, after the robots brought have gone to work. An empty planet
+needs a mine or plant with robots, so two of them. Another one changes hands when
+no worker and no guard is left there, nor a guard ship in orbit (role 0). The
+T-Orbiter has role 3 and does not count, though players say so. Robots brought
+too early work for the old clan.
+
+## Guns (`42a530`)
+
+Mass, nuclear, proton and laser guns take away 1, 2, 3 and 1, but the laser
+shoots five in a row. Each shot costs 5 of the energy, also with the laser;
+players of other versions report 10.
 
 ## Contacts (`4121e0`, texts `412a50`)
 
@@ -77,7 +93,7 @@ come aboard; then the event of the system is over. A ship says its line of the
 last event when it comes, when it leaves, and when it is called.
 
 Whoever says a line within reach of the radar becomes the target: the ship is
-seen on the left display and the pilot on the right one. The autopilot keeps
+seen on one display and the pilot on the other, the active one. The autopilot keeps
 its course. The second number in the list of clans of a system is not a clan,
 but the class of its large ships (7 to 9), which transports of a meeting have
 (`4016b8`); they belong to the clan of some planet there (`421220`).
@@ -88,8 +104,30 @@ news (`4186a5`).
 
 The level is `LAB` with the picture of the planet modulo 23 plus 1, or
 `JUMPER`, `PRICH` (besieged), `TIME`, `STATION` (Hegemount), `TELE`, `ARGUS`;
-`SAT` for moons and `SATP` for the base of pirates; `SHIP` with the class. Two
-guards protect every robot of a colony.
+`SAT` for moons and `SATP` for the base of pirates; `SHIP` with the class.
+
+## Robots of a planet (`4165b0`, `WALK3D.DLL` `10027e30`, `1002aa30`)
+
+All stations have room for 5 or more shafts and 8 shops. Those that the planet
+does not have are closed, with a picture on their doors. What is left are the
+four to eight levels every planet has, and one for each shaft and shop.
+
+- Miners are only in open shafts and workers only in open shops, as many in each
+  as there are places. There are two of them for a shaft or shop.
+- Guards can be anywhere: two for each miner and worker, or 25 at places of the
+  story, and 10 to 24 on planets that belong to nobody. They fill the first
+  level, and the others get equal shares of the rest, at least one.
+- Without a mine and plant the relation to the clan of the guards counts, which
+  are pirates (clan 2) on planets of nobody.
+
+A robot attacks if the relation is below -5 minus a random number up to 14, each
+time it decides anew. Each thing taken from another clan costs 2, so robots of a
+clan that is neutral may attack from the third thing on. Each hit costs 1 and a
+tenth of its damage (`1000c25f`).
+
+Different from the original: a hit makes the robots of the place fight at once,
+whatever the relation is, and only levels one can get to have a share of guards,
+so that all can be found.
 
 ## Films (`415870`, `415ea0`, `425cc0`)
 
@@ -98,5 +136,5 @@ of the other ship, then `OUTDOOR`. On the way back `INDOOR`, then `TOFF` with th
 number if it is below 18. `DEATH` in space, `DEATHW` on foot, `FINAL` in Argus.
 A key ends all that follow each other.
 
-How robots and things are spread over the levels of a station is made up, and
+How things are spread over the levels of a station is made up, and
 that a computer can be used only once a level is safe.

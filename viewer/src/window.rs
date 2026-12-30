@@ -1,7 +1,8 @@
 //! The interactive window.
 
 use crate::game::{GUNS, Noise, Tone, WEAPONS};
-use crate::hud::{Hud, SCREEN};
+use crate::hud::{Hud, SCREEN, fill};
+use crate::library::find_file;
 use crate::menu::{Choice, Menu};
 use crate::options::{LINES, Line, Options};
 use crate::render::Frame;
@@ -9,8 +10,10 @@ use crate::save::{self, SLOTS, Save};
 use crate::session::{Controls, Session};
 use crate::sound::Speaker;
 use crate::voyage::{self, Voyage};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
+use parkan_formats::cursor::Cursor;
 use std::collections::HashSet;
+use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::rc::Rc;
@@ -31,15 +34,17 @@ const MAX_HEIGHT: usize = 1100;
 /// More pictures would only keep the processor busy.
 const PICTURE_TIME: Duration = Duration::from_micros(16_600);
 
-pub const HELP: [&str; 13] = [
+pub const HELP: [&str; 15] = [
     "MOUSE: LOOK",
     "LEFT BUTTON: LASER     RIGHT BUTTON: OTHER GUN",
     "W A S D: MOVE",
     "SPACE: JUMP",
+    "CTRL: LIE DOWN, STAND UP",
+    "Q, INS: CLIMB A WALL",
     "SHIFT: RUN",
     "1 2 3, WHEEL: MACHINE GUN, CANNON, ROCKETS",
     "4: AIM MARK",
-    "F5, F9: SAVE, LOAD",
+    "F8, F9: SAVE, LOAD",
     "H: HELMET",
     "M: MUSIC",
     "L: FULL BRIGHTNESS",
@@ -59,11 +64,14 @@ type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
 
 struct App {
     session: Session,
-    /// Which saved game F5 and F9 are about, and what is in it.
+    /// Which saved game F8 and F9 are about, and what is in it.
     slot: usize,
     menu: Menu,
     /// The mouse, on the screen the game was made for.
     pointer: [usize; 2],
+    /// Whether the mouse is over the picture, which has a pointer of its own.
+    is_pointer_seen: bool,
+    cursor: Cursor,
     /// The space game, unless only a level is played.
     voyage: Option<Voyage>,
     hud: Hud,
@@ -108,6 +116,8 @@ pub fn run(folder: &Path, level: Option<&str>) -> Result<()> {
         slot: 0,
         menu: Menu::open(folder)?,
         pointer: [0, 0],
+        is_pointer_seen: false,
+        cursor: read_cursor(folder)?,
         voyage,
         speaker,
         paused: false,
@@ -135,7 +145,13 @@ fn grab(window: &Window, grab: bool) {
     } else {
         window.set_cursor_grab(CursorGrabMode::None)
     };
-    window.set_cursor_visible(!grab);
+}
+
+fn read_cursor(game: &Path) -> Result<Cursor> {
+    let name = "CURSOR.CUR";
+    let path = find_file(game, name)?.with_context(|| format!("no {name}"))?;
+    let data = fs::read(&path).with_context(|| path.display().to_string())?;
+    Cursor::parse(&data).with_context(|| path.display().to_string())
 }
 
 impl App {
@@ -299,6 +315,32 @@ impl App {
         {
             self.holds_mouse = holds;
             grab(surface.window(), holds);
+            self.show_system_pointer();
+        }
+    }
+
+    /// The pointer of the system is seen only beside the picture.
+    fn show_system_pointer(&self) {
+        if let Some(surface) = &self.surface {
+            surface.window().set_cursor_visible(!self.holds_mouse && !self.is_pointer_seen);
+        }
+    }
+
+    fn draw_pointer(&mut self) {
+        if self.holds_mouse || !self.is_pointer_seen {
+            return;
+        }
+        let Cursor { tip, width, pixels } = &self.cursor;
+        for (i, pixel) in pixels.iter().enumerate() {
+            let at = [i % width, i / width];
+            let at: [usize; 2] =
+                std::array::from_fn(|axis| (self.pointer[axis] + at[axis]).wrapping_sub(tip[axis]));
+            if let Some([r, g, b]) = *pixel
+                && at[0] < SCREEN[0]
+                && at[1] < SCREEN[1]
+            {
+                fill(&mut self.frame, at, u32::from_be_bytes([0, r, g, b]));
+            }
         }
     }
 
@@ -334,6 +376,14 @@ impl App {
             at.min(SCREEN[i] - 1)
         });
         self.pointer = place;
+        let is_seen = (0..2).all(|i| {
+            let edge = corner[i] as f64;
+            (edge..edge + sides[i] as f64).contains(&[x, y][i])
+        });
+        if self.is_pointer_seen != is_seen {
+            self.is_pointer_seen = is_seen;
+            self.show_system_pointer();
+        }
         if self.paused {
             self.menu.point(place);
         } else if let Some(voyage) = &mut self.voyage {
@@ -349,6 +399,7 @@ impl App {
             aside: axis(KeyCode::KeyD, KeyCode::KeyA),
             up: axis(KeyCode::Space, KeyCode::KeyC),
             fast: held(KeyCode::ShiftLeft) || held(KeyCode::ShiftRight),
+            climb: held(KeyCode::Insert) || held(KeyCode::KeyQ),
             fire: self.firing,
         }
     }
@@ -474,7 +525,9 @@ impl App {
                 self.menu.draw(&mut self.frame);
             }
         }
+        self.draw_pointer();
 
+        let Some(surface) = &mut self.surface else { return Ok(()) };
         surface.resize(width, height).map_err(|e| anyhow!("{e}"))?;
         let mut buffer = surface.buffer_mut().map_err(|e| anyhow!("{e}"))?;
         for (y, row) in buffer.chunks_mut(size[0]).enumerate() {
@@ -498,7 +551,7 @@ impl App {
     }
 
     fn press(&mut self, event_loop: &ActiveEventLoop, key: KeyCode) -> Result<()> {
-        if self.paused && !matches!(key, KeyCode::F5 | KeyCode::F9) {
+        if self.paused && !matches!(key, KeyCode::F5 | KeyCode::F8 | KeyCode::F9) {
             let choice = self.menu.press(key);
             return choice.map_or(Ok(()), |choice| self.choose(event_loop, choice));
         }
@@ -515,7 +568,7 @@ impl App {
                 let result = self.load();
                 self.report(result);
             }
-            KeyCode::F5 if !self.is_over() => {
+            KeyCode::F5 | KeyCode::F8 if !self.is_over() => {
                 let result = self.save();
                 self.report(result.map(|()| "SAVED"));
             }
@@ -531,6 +584,7 @@ impl App {
             KeyCode::Digit3 => self.session.game.choose_weapon(3),
             KeyCode::Digit4 => self.set_options(|options| options.change(Line::AimMark)),
             KeyCode::KeyF => self.session.toggle_flying(),
+            KeyCode::ControlLeft | KeyCode::ControlRight => self.session.change_posture(),
             KeyCode::KeyH => self.set_options(|options| options.change(Line::View)),
             KeyCode::KeyL => self.set_options(|options| options.change(Line::Brightness)),
             _ => {}
@@ -587,6 +641,7 @@ impl ApplicationHandler for App {
                 self.click_right();
             }
             WindowEvent::CursorMoved { position, .. } => self.point(position.x, position.y),
+            WindowEvent::CursorLeft { .. } => self.is_pointer_seen = false,
             WindowEvent::MouseWheel { delta, .. } if !self.paused => {
                 let up = match delta {
                     MouseScrollDelta::LineDelta(_, lines) => lines,

@@ -1,6 +1,6 @@
 //! What is seen through the windows of a ship.
 
-use crate::library::open_archive;
+use crate::library::{frames, open_archive};
 use crate::render::{Frame, Point, Space, Window, cross, dot, subtract};
 use crate::scene::{Surface, Texture, Vertex, texel_density};
 use anyhow::{Context, Result};
@@ -37,6 +37,10 @@ const GUNS: usize = 4;
 const SHOT_SIZE: f64 = 7.0;
 /// Light on the side of ships that is turned away from the star.
 const SHADE: f32 = 0.35;
+/// Part of the names of pictures of flames behind engines.
+const FLAME: &str = "_FLM";
+/// Ticks for each picture of what moves on ships.
+const FLICKER: u64 = 2;
 const FAINT_DOTS: usize = 1500;
 /// The middle of the window, of the height of the screen.
 const MIDDLE: f32 = crate::bearings::MIDDLE[1] as f32 / 480.0;
@@ -70,7 +74,16 @@ struct Flash {
 
 /// The first axis is ahead, the second to the right, the third up.
 struct Shape {
-    faces: Vec<([Vertex; 3], usize, f32)>,
+    faces: Vec<ShapeFace>,
+}
+
+struct ShapeFace {
+    corners: [Vertex; 3],
+    /// The first of its pictures.
+    texture: usize,
+    frames: usize,
+    texel_density: f32,
+    is_flame: bool,
 }
 
 impl Sky {
@@ -125,13 +138,16 @@ impl Sky {
             let model = Model::parse(&models.read(entry)?).with_context(|| name.clone())?;
             for face in &model.faces {
                 if !known.contains_key(&face.texture) {
-                    let name = &face.texture;
-                    let entry =
-                        pictures.find(name).with_context(|| format!("no picture {name}"))?;
-                    let texture = Texture::parse(&pictures.read(entry)?, &self.palette, None)
-                        .with_context(|| name.clone())?;
-                    known.insert(name.clone(), self.textures.len());
-                    self.textures.push(texture);
+                    let first = self.textures.len();
+                    let black = face.texture.contains(FLAME).then_some(0);
+                    for name in frames(&face.texture) {
+                        let entry =
+                            pictures.find(&name).with_context(|| format!("no picture {name}"))?;
+                        let texture = Texture::parse(&pictures.read(entry)?, &self.palette, black);
+                        self.textures.push(texture.with_context(|| name.clone())?);
+                    }
+                    self.textures[first].frames = self.textures.len() - first;
+                    known.insert(face.texture.clone(), first);
                 }
             }
             self.models.push(Shape::new(&model, &known, &self.textures));
@@ -218,7 +234,14 @@ impl Sky {
         // The star is where all directions begin.
         let mut place = |model: usize, position: Vector, axes: Axes, size: f64| {
             let sun = near(unit(scale(position, -1.0)));
-            space.solid.extend(self.models[model].place(near(away(position)), axes, size, sun));
+            self.models[model].place(
+                &mut space,
+                near(away(position)),
+                axes,
+                size,
+                sun,
+                flight.tick,
+            );
         };
         for ship in flight.ships.values() {
             place(SHIP + ship.class, ship.position, ship.frame, CLASSES[ship.class].size);
@@ -364,7 +387,14 @@ fn near(place: Vector) -> Point {
 }
 
 fn surface(corners: Vec<Vertex>, texture: usize, texel_density: f32) -> Surface {
-    Surface { corners, texture, texel_density, slide: None, lamplight: Vec::new() }
+    Surface {
+        corners,
+        texture,
+        texel_density,
+        slide: None,
+        lamplight: Vec::new(),
+        rooms: [None; 2],
+    }
 }
 
 impl Shape {
@@ -376,34 +406,39 @@ impl Shape {
                 uv: face.uv[i],
                 light: 1.0,
             });
-            (corners, texture, texel_density(&corners, &textures[texture]))
+            ShapeFace {
+                corners,
+                texture,
+                frames: textures[texture].frames,
+                texel_density: texel_density(&corners, &textures[texture]),
+                is_flame: face.texture.contains(FLAME),
+            }
         });
         Self { faces: faces.collect() }
     }
 
-    /// `away` is from the viewer; `sun` is the direction to the light.
-    fn place(
-        &self,
-        away: Point,
-        axes: Axes,
-        size: f64,
-        sun: Point,
-    ) -> impl Iterator<Item = Surface> {
+    /// `away` is from the viewer; `sun` is the direction to the light. Flames
+    /// are light themselves.
+    fn place(&self, space: &mut Space, away: Point, axes: Axes, size: f64, sun: Point, tick: u64) {
         let scale = (size / MODEL_SIZE) as f32;
         let axes = [axes.ahead, axes.right, vector::scale(axes.down, -1.0)].map(near);
-        self.faces.iter().map(move |(corners, texture, density)| {
-            let mut corners = corners.map(|corner| {
+        for face in &self.faces {
+            let mut corners = face.corners.map(|corner| {
                 let place = |i: usize| {
                     (0..3).map(|axis| corner.position[axis] * axes[axis][i]).sum::<f32>() * scale
                 };
                 Vertex { position: std::array::from_fn(|i| away[i] + place(i)), ..corner }
             });
-            let light = light(&corners, sun);
-            for corner in &mut corners {
-                corner.light = light;
+            if !face.is_flame {
+                let light = light(&corners, sun);
+                for corner in &mut corners {
+                    corner.light = light;
+                }
             }
-            surface(corners.to_vec(), *texture, density / scale)
-        })
+            let texture = face.texture + (tick / FLICKER) as usize % face.frames;
+            let surface = surface(corners.to_vec(), texture, face.texel_density / scale);
+            if face.is_flame { &mut space.glowing } else { &mut space.solid }.push(surface);
+        }
     }
 }
 

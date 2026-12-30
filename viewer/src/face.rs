@@ -1,6 +1,7 @@
-//! The pilots of other ships on the display of the cockpit. From `4119e0` in
+//! The pilots of other ships on the displays of the cockpit. From `4119e0` in
 //! `PARKAN.EXE`.
 
+use crate::display::Side;
 use crate::hud::{YELLOW, paint, paint_at, sprite, text};
 use crate::library::open_archive;
 use crate::render::Frame;
@@ -17,9 +18,10 @@ const TICKS_PER_SECOND: f32 = 25.0;
 const BLINK: usize = 3;
 /// How many ticks the mouth moves.
 const SPEECH: usize = 36;
-const CORNER: [usize; 2] = [468, 322];
-/// The emblem of the clan is a bit to the left of that.
-const EMBLEM: [usize; 2] = [464, 322];
+/// For each display.
+const CORNERS: [[usize; 2]; 2] = [[29, 322], [468, 322]];
+/// The emblem of the clan is as far to the left of that.
+const EMBLEM: usize = 4;
 
 /// Where everything is, for each clan.
 struct Head {
@@ -65,7 +67,7 @@ fn eyes(mood: Mood) -> &'static [usize] {
 }
 
 pub struct Faces {
-    back: Sprite,
+    backs: [Sprite; 2],
     emblems: Vec<Sprite>,
     heads: Vec<Vec<Sprite>>,
 }
@@ -111,7 +113,7 @@ impl Faces {
             (0..PICTURES).map(picture).collect()
         };
         Ok(Self {
-            back: sprite(&archive, "CONDISP1.NGB")?,
+            backs: [sprite(&archive, "CONDISP0.NGB")?, sprite(&archive, "CONDISP1.NGB")?],
             emblems: (0..HEADS.len())
                 .map(|clan| sprite(&archive, &format!("CLANSP{clan}.NGB")))
                 .collect::<Result<_>>()?,
@@ -119,10 +121,18 @@ impl Faces {
         })
     }
 
-    pub fn draw(&self, frame: &mut Frame, speaker: &Speaker, font: &Font, palette: &Palette) {
-        paint(frame, &self.back, palette);
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        speaker: &Speaker,
+        font: &Font,
+        palette: &Palette,
+        side: Side,
+    ) {
+        paint(frame, &self.backs[side as usize], palette);
+        let place = CORNERS[side as usize];
         let (head, pictures) = (&HEADS[speaker.clan], &self.heads[speaker.clan]);
-        let corner = [0, 1].map(|i| CORNER[i] + head.face[i]);
+        let corner = [0, 1].map(|i| place[i] + head.face[i]);
         let mut show = |picture: usize, at: [usize; 2]| {
             // Parts that a face does not have are single points.
             let sprite = &pictures[picture];
@@ -136,7 +146,8 @@ impl Faces {
         for (picture, at) in Speaker::mouth(tick).into_iter().zip(head.mouth) {
             show(picture, at);
         }
-        paint_at(frame, &self.emblems[speaker.clan], EMBLEM, palette);
+        let emblem = [place[0] - EMBLEM, place[1]];
+        paint_at(frame, &self.emblems[speaker.clan], emblem, palette);
         let place = [0, 1].map(|i| corner[i].saturating_add_signed(head.title[i] as isize));
         text(frame, font, place, YELLOW, names::CLAN_NAMES[speaker.clan]);
     }

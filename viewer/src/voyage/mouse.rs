@@ -1,8 +1,9 @@
 //! What the mouse does: it turns the ship, or points at things.
 
 use super::{MOUSE, Page, Voyage};
-use crate::cockpit::{self, Displays};
 use crate::controls::{self, Order, Signs};
+use crate::display::Side;
+use crate::pages::{self, Displays};
 use crate::session::Session;
 use anyhow::Result;
 use parkan_space::flight::Flight;
@@ -29,16 +30,15 @@ impl Voyage {
 
     /// The cockpit with what the mouse and the messages add to it.
     pub(super) fn displays(&self) -> Displays {
-        Displays {
-            pointer: self.pointer.filter(|_| self.is_pointing()),
-            is_called: self.speaker.is_some(),
-            signs: Signs {
-                may_dock: self.messages.iter().any(|(text, _)| text == "D: DOCK"),
-                has_messages: !self.messages.is_empty(),
-                ..self.displays.signs
-            },
-            ..self.displays
-        }
+        let mut displays = self.displays;
+        displays.pointer = self.pointer.filter(|_| self.is_pointing());
+        displays.may_send = self.may_send();
+        displays.signs = Signs {
+            may_dock: self.messages.iter().any(|(text, _)| text == "D: DOCK"),
+            has_messages: !self.messages.is_empty(),
+            ..self.displays.signs
+        };
+        displays
     }
 
     /// The right button, as in the original: it frees the mouse, and leads to
@@ -47,16 +47,19 @@ impl Voyage {
         if self.has_page() || !self.is_in_space() || self.films.is_showing() || self.is_over() {
             return;
         }
-        let is_on_display = self.pointer.is_some_and(controls::is_on_display);
+        let display =
+            Side::BOTH.into_iter().find(|side| self.pointer.is_some_and(|at| side.holds(at)));
         if !self.is_pointing {
             self.is_pointing = true;
             self.displays.is_open = false;
             self.mouse = [0.0; 2];
-        } else if !is_on_display {
+        } else if let Some(side) = display {
+            self.displays.active = side;
+        } else {
             self.is_pointing = false;
             return;
         }
-        self.displays.page = cockpit::Page::Menu;
+        self.show(pages::Page::Menu);
     }
 
     pub fn click(&mut self, session: &mut Session) -> Result<()> {
@@ -81,8 +84,11 @@ impl Voyage {
         if self.has_page() || self.is_over() {
             return Ok(());
         }
-        let has_menu = self.displays.page == cockpit::Page::Menu;
-        match self.pointer.and_then(|at| controls::order(at, has_menu)) {
+        let Some(at) = self.pointer else { return Ok(()) };
+        if let Some(side) = Side::BOTH.into_iter().find(|side| side.holds(at)) {
+            self.displays.active = side;
+        }
+        match controls::order(at, self.displays.pages()) {
             Some(order) => self.follow_order(session, order),
             None => Ok(()),
         }
@@ -99,20 +105,12 @@ impl Voyage {
                 self.sounds.push(("SWITCH.WAV", 0.6));
             }
             Order::Speed(bar) => player.throttle = controls::throttle(bar, player),
-            Order::Damage => self.displays.page = cockpit::Page::Damage,
-            Order::Hold => {
-                let player = &self.state.campaign.flight.player;
-                let first = cockpit::Page::Target.next(player);
-                self.displays.page = match self.displays.page {
-                    page @ cockpit::Page::Hold(_) => match page.next(player) {
-                        cockpit::Page::Damage => first,
-                        next => next,
-                    },
-                    _ => first,
-                };
-            }
-            Order::Turn => {
-                self.press_in_space(KeyCode::F1);
+            Order::Show(page) => self.show(page),
+            Order::Turn(is_forward) => self.turn_page(is_forward),
+            Order::Send => {
+                if self.may_send() {
+                    self.press_in_space(KeyCode::KeyC);
+                }
             }
             Order::GoInside => {
                 let stay = self.state.campaign.go_inside();

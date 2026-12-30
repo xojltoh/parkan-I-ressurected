@@ -3,12 +3,12 @@
 
 use crate::assets::Assets;
 use crate::game::{GUNS, Game, Influence, Noise, Orders};
-use crate::library::Library;
+use crate::library::{Extent, Library};
 use crate::passage::Passage;
 use crate::render::{Camera, Frame, Part, Point, dot, subtract};
 use crate::save::Save;
 use crate::scene::{Scene, Threshold};
-use crate::walk::{EYE_HEIGHT, Walker, room_at};
+use crate::walk::{EYE_HEIGHT, Up, Walker, room_at};
 use anyhow::{Context, Result, ensure};
 use parkan_formats::world::{Link, World};
 use parkan_space::visit::Stay;
@@ -62,6 +62,8 @@ pub struct Controls {
     /// Jumps when on foot.
     pub up: f32,
     pub fast: bool,
+    /// Ahead, and up the walls there.
+    pub climb: bool,
     pub fire: [bool; GUNS],
 }
 
@@ -105,6 +107,24 @@ fn size(station: Option<&Station>) -> usize {
     station.map_or(1, |station| station.world.zones.len())
 }
 
+/// Of rooms in the same place, leaves those near the player.
+fn choose_rooms(game: &mut Game, level: &str, scene: &mut Scene, room: Option<u8>) {
+    if scene.rivals.is_empty() {
+        return;
+    }
+    if let Some(absent) = game.absent_rooms(level) {
+        scene.rivals.absent = absent;
+    }
+    let Some(room) = room else { return };
+    let mut absent = scene.rivals.absent_from(room);
+    absent.sort_unstable();
+    absent.dedup();
+    if absent != scene.rivals.absent {
+        game.change_rooms(level, scene, &absent);
+        scene.rivals.absent = absent;
+    }
+}
+
 fn new_game(station: Option<&Station>) -> Game {
     Game::new(seed(), size(station))
 }
@@ -120,7 +140,7 @@ impl Session {
         let names = library.level_names();
         ensure!(!names.is_empty(), "the game has no levels");
         let (level, station) = find(&library, &names, first)?;
-        let (scene, camera) = library.load(&names[level])?;
+        let (scene, camera) = library.load(&names[level], None)?;
         let mut session = Self {
             assets: Assets::open(folder, &library)?,
             library,
@@ -161,6 +181,9 @@ impl Session {
         self.camera = self.scene.arrival(gate).context("no gate")?;
         self.camera.yaw += std::f32::consts::PI;
         self.walker = Some(Walker::new(&self.camera));
+        let level = key(self.zone_number(), self.level_name());
+        let room = self.scene.gate(gate).and_then(|gate| gate.room);
+        choose_rooms(&mut self.game, &level, &mut self.scene, room);
         Ok(())
     }
 
@@ -170,10 +193,23 @@ impl Session {
         self.walker = Some(Walker::new(&self.camera));
     }
 
+    /// Leaves only the remains of one robot, ahead of the player.
+    #[cfg(test)]
+    pub fn break_robot(&mut self, kind: usize) -> Result<()> {
+        self.game.remove_robots();
+        let ([x, y, z], [ahead, aside, _]) = (self.camera.position, self.camera.forward());
+        let place = [x + ahead * 250.0, y + aside * 250.0, z - EYE_HEIGHT];
+        self.game.break_robot(kind, place, &mut self.assets, &self.library.palette)
+    }
+
     /// The number of the level in its station.
     #[cfg(test)]
     pub fn zone(&self) -> Option<usize> {
         self.station.as_ref().map(|station| station.zone)
+    }
+
+    fn zone_number(&self) -> usize {
+        self.station.as_ref().map_or(0, |station| station.zone)
     }
 
     pub fn level_name(&self) -> &str {
@@ -204,7 +240,11 @@ impl Session {
         let (level, station) = find(&self.library, &self.names, &stay.world)?;
         self.station = station;
         let player = self.has_visited.then(|| self.game.player.clone());
-        self.game = Game::visit(seed(), size(self.station.as_ref()), stay, relation, player);
+        let extent = match &self.station {
+            Some(station) => self.library.survey(&station.world, stay.works)?,
+            None => Extent { levels: 1, with_robots: 1, with_items: 1, ..Extent::default() },
+        };
+        self.game = Game::visit(seed(), extent, stay, relation, player);
         self.has_visited = true;
         self.open_level(level)?;
         self.entrance = self.camera.position;
@@ -257,7 +297,7 @@ impl Session {
     pub fn go_to_screen(&mut self) -> Result<()> {
         let world = &self.station.as_ref().context("no station")?.world;
         for (zone, level) in world.zones.iter().map(|zone| zone.level.clone()).enumerate() {
-            let (scene, _) = self.library.load(&level)?;
+            let (scene, _) = self.library.load(&level, None)?;
             let Some(screen) = scene.screens.iter().find(|screen| !screen.is_ours) else {
                 continue;
             };
@@ -303,7 +343,7 @@ impl Session {
     }
 
     fn open_level(&mut self, level: usize) -> Result<()> {
-        (self.scene, self.camera) = self.library.load(&self.names[level])?;
+        (self.scene, self.camera) = self.library.load(&self.names[level], self.game.works())?;
         self.level = level;
         self.passages.clear();
         self.walker = self.walker.as_ref().map(|_| Walker::new(&self.camera));
@@ -313,9 +353,13 @@ impl Session {
 
     /// Fills the level that was just opened with robots and items.
     fn populate(&mut self) -> Result<()> {
-        let zone = self.station.as_ref().map_or(0, |station| station.zone);
-        let level = key(zone, self.level_name());
+        let level = key(self.zone_number(), self.level_name());
         let eye = self.camera.position;
+        if let Some(absent) = self.game.absent_rooms(&level) {
+            self.scene.rivals.absent = absent;
+        }
+        let room = room_at(&self.scene, eye);
+        choose_rooms(&mut self.game, &level, &mut self.scene, room);
         self.game.enter(&level, &self.scene, eye, &mut self.assets, &self.library.palette)?;
         self.scene.break_lamps(self.game.broken_lamps());
         Ok(())
@@ -355,6 +399,13 @@ impl Session {
         Ok(Station { name, world, zone })
     }
 
+    /// Lies down, or stands up as soon as there is room.
+    pub fn change_posture(&mut self) {
+        if let Some(walker) = &mut self.walker {
+            walker.lies = !walker.lies;
+        }
+    }
+
     pub fn toggle_flying(&mut self) {
         self.walker = match self.walker {
             Some(_) => None,
@@ -384,6 +435,11 @@ impl Session {
                 self.game.noises.push(Noise { sound, place: None });
             }
             self.pass_gate(old)?;
+            if !self.scene.rivals.is_empty() {
+                let level = key(self.zone_number(), self.level_name());
+                let room = room_at(&self.scene, self.camera.position);
+                choose_rooms(&mut self.game, &level, &mut self.scene, room);
+            }
         }
         self.game.feel(self.influence(), seconds);
         let orders = Orders { fire: controls.fire };
@@ -475,11 +531,13 @@ impl Session {
         let station = self.station.as_ref().context("a gate outside of a station")?;
         let next = station.world.zones.get(link.zone).context("a gate leads nowhere")?;
         let name = &self.names[position(&self.names, &next.level)?];
-        let (scene, _) = self.library.load(name)?;
+        let (scene, _) = self.library.load(name, self.game.works())?;
         let level = key(link.zone, name);
         let there = (scene, link.gate);
         let mut passage = Passage::new((&self.scene, gate), there, link.zone, level)?;
         let eye = passage.inward(self.camera.position);
+        let room = passage.far_gate().and_then(|gate| gate.room);
+        choose_rooms(&mut self.game, &passage.level, &mut passage.scene, room);
         let (assets, palette) = (&mut self.assets, &self.library.palette);
         self.game.prepare(&passage.level, &passage.scene, eye, assets, palette)?;
         passage.scene.break_lamps(self.game.broken_lamps_in(&passage.level));
@@ -487,10 +545,18 @@ impl Session {
     }
 
     fn travel(&mut self, controls: Controls, seconds: f32) {
-        let Controls { ahead, aside, up, fast, .. } = controls;
+        let Controls { mut ahead, aside, up, fast, climb, .. } = controls;
         let step = seconds * SPEED * if fast { FAST } else { 1.0 };
         let right = self.camera.right();
         if let Some(walker) = &mut self.walker {
+            let up = match (climb, up > 0.0) {
+                (true, _) => Up::Climb,
+                (false, true) => Up::Jump,
+                (false, false) => Up::No,
+            };
+            if climb {
+                ahead = 1.0;
+            }
             // Diagonal steps are not longer.
             let scale = step / ahead.hypot(aside).max(1.0);
             let (sin, cos) = self.camera.yaw.sin_cos();
@@ -498,7 +564,7 @@ impl Session {
                 (cos * ahead + right[0] * aside) * scale,
                 (sin * ahead + right[1] * aside) * scale,
             ];
-            walker.walk(&mut self.camera, &self.scene, step, up > 0.0, seconds);
+            walker.walk(&mut self.camera, &self.scene, step, up, seconds);
             return;
         }
         let forward = self.camera.forward();

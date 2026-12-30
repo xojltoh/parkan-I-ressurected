@@ -8,11 +8,20 @@ use serde::{Deserialize, Serialize};
 /// From the game: 11200 of its units, 70 to one of the level files.
 pub const EYE_HEIGHT: f32 = 160.0;
 
+/// The same for someone who lies on the floor (`10019ced` in `WALK3D.DLL`).
+pub const LYING: f32 = 48.0;
+/// How fast one lies down or stands up.
+const POSTURE_SPEED: f32 = 500.0;
+/// How fast one gets up a wall: 5 for each picture (`1001f9a0`).
+const CLIMB_SPEED: f32 = 150.0;
+
 // The following are guesses that feel right.
 const HEAD_ROOM: f32 = 12.0;
 /// The highest step climbed without jumping.
 const STEP: f32 = 48.0;
 const RADIUS: f32 = 36.0;
+/// The middle of somebody who lies.
+const LOWEST: f32 = 28.0;
 const GRAVITY: f32 = 1200.0;
 const JUMP: f32 = 420.0;
 const SWIM: f32 = 250.0;
@@ -23,9 +32,12 @@ const LEAP: f32 = 1000.0;
 const EYE_SPEED: f32 = 14.0;
 
 /// A triangle that cannot be walked through.
+#[cfg_attr(test, derive(Clone))]
 pub struct Solid {
     pub corners: [Point; 3],
     slide: Option<Slide>,
+    /// The rooms it belongs to.
+    pub rooms: [Option<u8>; 2],
     bounds: Bounds,
 }
 
@@ -56,10 +68,24 @@ impl Bounds {
 
 impl Solid {
     pub fn new(corners: [Point; 3], slide: Option<Slide>) -> Self {
-        Self { corners, slide, bounds: Bounds::around(&corners) }
+        Self { corners, slide, rooms: [None; 2], bounds: Bounds::around(&corners) }
+    }
+
+    pub fn of(self, rooms: [Option<u8>; 2]) -> Self {
+        Self { rooms, ..self }
     }
 
     /// Whether it never moves and may be in the box around some corners.
+    #[cfg(test)]
+    pub fn is_near(&self, place: Point, reach: f32) -> bool {
+        let [x, y, _] = place;
+        let area = Bounds::around(&[
+            [x - reach, y - reach, f32::NEG_INFINITY],
+            [x + reach, y + reach, f32::INFINITY],
+        ]);
+        self.slide.is_some() || self.bounds.touches(&area)
+    }
+
     pub fn is_fixed_near(&self, corners: &[Point]) -> bool {
         self.slide.is_none() && self.bounds.touches(&Bounds::around(corners))
     }
@@ -71,11 +97,30 @@ pub struct Walker {
     pub feet: f32,
     /// Upward speed.
     rise: f32,
+    /// Whether to lie, or to stand up as soon as there is room.
+    #[serde(default)]
+    pub lies: bool,
+    /// Of the eye above the feet.
+    #[serde(default = "standing")]
+    pub height: f32,
+}
+
+fn standing() -> f32 {
+    EYE_HEIGHT
+}
+
+/// How to get higher.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Up {
+    No,
+    Jump,
+    /// Up any wall that is in the way.
+    Climb,
 }
 
 impl Walker {
     pub fn new(camera: &Camera) -> Self {
-        Self { feet: camera.position[2] - EYE_HEIGHT, rise: 0.0 }
+        Self { feet: camera.position[2] - EYE_HEIGHT, rise: 0.0, lies: false, height: EYE_HEIGHT }
     }
 
     /// Moves the camera by `step` on the ground plane, and up or down.
@@ -84,27 +129,84 @@ impl Walker {
         camera: &mut Camera,
         scene: &Scene,
         step: [f32; 2],
-        jump: bool,
+        up: Up,
         seconds: f32,
     ) {
+        let was = self.height;
+        self.change_posture([camera.position[0], camera.position[1]], scene, seconds);
+        camera.position[2] += self.height - was;
+        let start = [camera.position[0], camera.position[1]];
         // Short steps, so that thin walls are not jumped over.
         let parts = (step[0].hypot(step[1]) / (RADIUS / 2.0)).ceil().max(1.0);
         for _ in 0..parts as usize {
             let old = [camera.position[0], camera.position[1]];
             let moved = [old[0] + step[0] / parts, old[1] + step[1] / parts];
-            let [x, y] = self.push_out(scene, moved);
-            // Never leave the level, even where it has holes, and do not get
-            // squeezed through walls in tight places.
-            let shift = (x - old[0]).hypot(y - old[1]);
-            if shift < RADIUS && ground_below(scene, [x, y, self.feet + STEP]).is_some() {
+            let (mut place, mut is_free) = self.push_out(scene, moved);
+            if self.crosses(scene, old, place) {
+                // Too close to a wall to stop before it.
+                (place, is_free) = self.push_out(scene, old);
+                if self.crosses(scene, old, place) {
+                    (place, is_free) = (old, false);
+                }
+            }
+            // Do not get squeezed through walls in tight places.
+            let is_near = (place[0] - old[0]).hypot(place[1] - old[1]) < RADIUS;
+            let [x, y] = match (is_free, is_near) {
+                (true, true) => place,
+                _ if self.is_wider(scene, old, moved) => moved,
+                (_, true) => place,
+                (_, false) => old,
+            };
+            // Along the edge of a low ceiling, or not at all.
+            let places = [[x, y], [x, old[1]], [old[0], y]];
+            if let Some([x, y]) = places.into_iter().find(|&to| self.fits(scene, old, to)) {
                 (camera.position[0], camera.position[1]) = (x, y);
                 self.climb([x, y], scene);
             }
         }
-        self.fall([camera.position[0], camera.position[1]], scene, jump, seconds);
-        let eye = self.feet + EYE_HEIGHT;
+        let [x, y] = [camera.position[0], camera.position[1]];
+        let is_stopped = (x - start[0]).hypot(y - start[1]) < step[0].hypot(step[1]) / 2.0;
+        if up == Up::Climb && (is_stopped || self.holds_on([x, y], scene)) {
+            self.climb_wall([x, y], scene, seconds);
+        } else {
+            self.fall([x, y], scene, up == Up::Jump, seconds);
+        }
+        let eye = self.feet + self.height;
         let follow = if self.rise == 0.0 { (EYE_SPEED * seconds).min(1.0) } else { 1.0 };
         camera.position[2] += (eye - camera.position[2]) * follow;
+    }
+
+    fn change_posture(&mut self, [x, y]: [f32; 2], scene: &Scene, seconds: f32) {
+        let step = POSTURE_SPEED * seconds;
+        if self.lies {
+            self.height = (self.height - step).max(LYING);
+        } else if self.height < EYE_HEIGHT {
+            let next = (self.height + step).min(EYE_HEIGHT);
+            let ceiling = ceiling_above(scene, [x, y, self.feet + LYING / 2.0]);
+            if ceiling.is_none_or(|ceiling| self.feet + next + HEAD_ROOM < ceiling) {
+                self.height = next;
+            }
+        }
+    }
+
+    fn climb_wall(&mut self, [x, y]: [f32; 2], scene: &Scene, seconds: f32) {
+        self.rise = 0.0;
+        let next = self.feet + CLIMB_SPEED * seconds;
+        let middle = [x, y, self.feet + self.height / 2.0];
+        let ceiling = ceiling_above(scene, middle);
+        if ceiling.is_none_or(|ceiling| next + self.height + HEAD_ROOM < ceiling) {
+            self.feet = next;
+        }
+    }
+
+    /// Whether the edge of a wall is under somebody, but no floor yet.
+    fn holds_on(&self, [x, y]: [f32; 2], scene: &Scene) -> bool {
+        let edge = Bounds::around(&[
+            [x - RADIUS, y - RADIUS, self.feet - STEP],
+            [x + RADIUS, y + RADIUS, self.feet + STEP],
+        ]);
+        ground_below(scene, [x, y, self.feet + STEP]).is_some_and(|floor| self.feet - floor > STEP)
+            && solids_on_the_way(scene, edge).any(|solid| is_wall(&solid))
     }
 
     fn climb(&mut self, [x, y]: [f32; 2], scene: &Scene) {
@@ -134,7 +236,7 @@ impl Walker {
             _ => self.rise - GRAVITY * seconds,
         };
         self.feet += self.rise * seconds;
-        let head = EYE_HEIGHT + HEAD_ROOM;
+        let head = self.height + HEAD_ROOM;
         // The ceiling is searched from the knees: the head may be in it already.
         if let Some(ceiling) = ceiling_above(scene, [x, y, self.feet + STEP])
             && self.feet + head > ceiling
@@ -148,9 +250,72 @@ impl Walker {
         }
     }
 
-    /// Moves a place on the ground out of the walls around it.
-    fn push_out(&self, scene: &Scene, mut place: [f32; 2]) -> [f32; 2] {
-        let heights = [STEP + RADIUS, (STEP + RADIUS + EYE_HEIGHT) / 2.0, EYE_HEIGHT];
+    /// Whether a triangle is a wall, higher than what is stepped over.
+    fn stops(&self, solid: &[Point; 3]) -> bool {
+        is_wall(solid) && solid.iter().any(|corner| corner[2] > self.feet + STEP)
+    }
+
+    /// Whether there is a floor and room for the head, or no less than before.
+    fn fits(&self, scene: &Scene, from: [f32; 2], to: [f32; 2]) -> bool {
+        // Nothing without a floor: never leave the level, even where it has holes.
+        let room = |[x, y]: [f32; 2]| {
+            let from = [x, y, self.feet + STEP];
+            let ground = ground_below(scene, from)?;
+            // Nobody falls into a box through its top.
+            if lid_below(scene, from).is_some_and(|lid| lid > ground + 1.0) {
+                return None;
+            }
+            let feet = self.feet.max(ground);
+            let ceiling = ceiling_above(scene, [x, y, feet + 1.0]);
+            Some(ceiling.map_or(self.height, |ceiling| (ceiling - feet).min(self.height)))
+        };
+        room(to).is_some_and(|there| {
+            there >= self.height || room(from).is_none_or(|here| there > here - 0.1)
+        })
+    }
+
+    /// The body is as thick as `RADIUS` around these heights above the feet.
+    fn middles(&self) -> [f32; 3] {
+        let top = (self.height + HEAD_ROOM - RADIUS).max(LOWEST);
+        let knee = (STEP + RADIUS).min(top);
+        [knee, f32::midpoint(knee, top), top]
+    }
+
+    /// Whether a step leads to a place with as much room, in a gap that is too
+    /// narrow: whoever fell into one can get out again.
+    fn is_wider(&self, scene: &Scene, from: [f32; 2], to: [f32; 2]) -> bool {
+        let at = |[x, y]: [f32; 2], height: f32| [x, y, self.feet + height];
+        let room = |place: [f32; 2]| {
+            let [x, y, low] = at(place, self.middles()[0] - RADIUS);
+            let high = self.feet + self.middles()[2] + RADIUS;
+            let reach =
+                Bounds::around(&[[x - RADIUS, y - RADIUS, low], [x + RADIUS, y + RADIUS, high]]);
+            let walls = solids_on_the_way(scene, reach).filter(|solid| self.stops(solid));
+            let distances = walls.flat_map(|solid| {
+                self.middles().map(|height| {
+                    let away = subtract(at(place, height), nearest(at(place, height), &solid));
+                    dot(away, away).sqrt()
+                })
+            });
+            distances.fold(RADIUS, f32::min)
+        };
+        room(to) > room(from) - 0.1 && !self.crosses(scene, from, to)
+    }
+
+    fn crosses(&self, scene: &Scene, from: [f32; 2], to: [f32; 2]) -> bool {
+        let at = |[x, y]: [f32; 2], height: f32| [x, y, self.feet + height];
+        let way = [to[0] - from[0], to[1] - from[1], 0.0];
+        let [low, _, high] = self.middles();
+        solids_on_the_way(scene, Bounds::around(&[at(from, low), at(to, high)])).any(|solid| {
+            let mut hits = self.middles().into_iter().filter_map(|z| hit(&solid, at(from, z), way));
+            hits.any(|(part, _)| part <= 1.0)
+        })
+    }
+
+    /// Moves a place on the ground out of the walls around it; also returns
+    /// whether that is possible.
+    fn push_out(&self, scene: &Scene, mut place: [f32; 2]) -> ([f32; 2], bool) {
+        let heights = self.middles();
         // Several rounds, as leaving one wall of a corner may enter the other.
         for _ in 0..4 {
             let mut touched = false;
@@ -160,7 +325,7 @@ impl Walker {
                 [x - RADIUS, y - RADIUS, low - RADIUS],
                 [x + RADIUS, y + RADIUS, high + RADIUS],
             ]);
-            for solid in solids_on_the_way(scene, reach) {
+            for solid in solids_on_the_way(scene, reach).filter(|solid| self.stops(solid)) {
                 for height in heights {
                     let center = [place[0], place[1], self.feet + height];
                     let away = subtract(center, nearest(center, &solid));
@@ -174,16 +339,22 @@ impl Walker {
                 }
             }
             if !touched {
-                break;
+                return (place, true);
             }
         }
-        place
+        (place, false)
     }
+}
+
+fn is_wall([a, b, c]: &[Point; 3]) -> bool {
+    let normal = cross(subtract(*b, *a), subtract(*c, *a));
+    normal[2].abs() < normal[0].hypot(normal[1])
 }
 
 /// The triangles that may be in a box, where they are now.
 fn solids(scene: &Scene, reach: Bounds) -> impl Iterator<Item = [Point; 3]> {
-    scene.solids.iter().filter_map(move |solid| {
+    let solids = scene.solids.iter().filter(|solid| scene.rivals.has(solid.rooms));
+    solids.filter_map(move |solid| {
         if solid.slide.is_none() {
             return reach.touches(&solid.bounds).then_some(solid.corners);
         }
@@ -216,12 +387,13 @@ fn solids_on_the_way(scene: &Scene, reach: Bounds) -> impl Iterator<Item = [Poin
 }
 
 pub fn floor_below(scene: &Scene, from: Point) -> Option<f32> {
-    highest(solids(scene, column_below(from)), from)
+    highest(solids(scene, column_below(from)), from, 1.0)
 }
 
 /// The number of the room at a place.
 pub fn room_at(scene: &Scene, from: Point) -> Option<u8> {
-    let floors = scene.grounds.iter().filter_map(|(corners, room)| {
+    let grounds = scene.grounds.iter().filter(|(_, room)| scene.rivals.has([Some(*room), None]));
+    let floors = grounds.filter_map(|(corners, room)| {
         let height = height_at(corners, from, 1.0).filter(|&height| height <= from[2])?;
         Some((height, *room))
     });
@@ -230,26 +402,37 @@ pub fn room_at(scene: &Scene, from: Point) -> Option<u8> {
 
 /// The floor for someone who may be leaving the level.
 fn ground_below(scene: &Scene, from: Point) -> Option<f32> {
-    highest(solids_on_the_way(scene, column_below(from)), from)
+    highest(solids_on_the_way(scene, column_below(from)), from, 1.0)
+}
+
+/// The top of something that has no upper side, as nobody sees it.
+fn lid_below(scene: &Scene, from: Point) -> Option<f32> {
+    highest(solids_on_the_way(scene, column_below(from)), from, -1.0)
 }
 
 fn column_below(from: Point) -> Bounds {
     Bounds::around(&[from, [from[0], from[1], f32::NEG_INFINITY]])
 }
 
-fn highest(solids: impl Iterator<Item = [Point; 3]>, from: Point) -> Option<f32> {
-    let heights = solids.filter_map(|solid| height_at(&solid, from, 1.0));
+fn highest(solids: impl Iterator<Item = [Point; 3]>, from: Point, side: f32) -> Option<f32> {
+    let heights = solids.filter_map(|solid| height_at(&solid, from, side));
     heights.filter(|&height| height <= from[2]).max_by(f32::total_cmp)
 }
 
 fn ceiling_above(scene: &Scene, from: Point) -> Option<f32> {
     let above = Bounds::around(&[from, [from[0], from[1], f32::INFINITY]]);
-    let heights = solids(scene, above).filter_map(|solid| height_at(&solid, from, -1.0));
+    let heights = solids(scene, above).filter_map(|solid| height_of(&solid, from));
     heights.filter(|&height| height >= from[2]).min_by(f32::total_cmp)
 }
 
+/// Height of a triangle at a place. Slabs may lack the side that nobody sees,
+/// but nobody gets through them either.
+fn height_of(corners: &[Point; 3], at: Point) -> Option<f32> {
+    height_at(corners, at, 1.0).or_else(|| height_at(corners, at, -1.0))
+}
+
 /// Height of a triangle at a place, if it faces up (`side` 1) or down (-1).
-fn height_at([a, b, c]: &[Point; 3], at: Point, side: f32) -> Option<f32> {
+pub fn height_at([a, b, c]: &[Point; 3], at: Point, side: f32) -> Option<f32> {
     let area = |p: Point, q: Point, r: Point| {
         ((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])) * side
     };
@@ -317,8 +500,32 @@ mod tests {
 
     fn walk(scene: &Scene, walker: &mut Walker, camera: &mut Camera, x: f32, times: usize) {
         for _ in 0..times {
-            walker.walk(camera, scene, [x, 0.0], false, 0.02);
+            walker.walk(camera, scene, [x, 0.0], Up::No, 0.02);
         }
+    }
+
+    #[test]
+    fn a_low_way_is_for_those_who_lie() {
+        let mut scene = Scene::default();
+        scene.solids.extend(floor(-1000.0, 1000.0, 0.0));
+        // A block hangs from 100 up, from 200 to 500.
+        let y = 500.0;
+        let front = [[200.0, -y, 100.0], [200.0, -y, 400.0], [200.0, y, 400.0], [200.0, y, 100.0]];
+        let below = [[200.0, -y, 100.0], [200.0, y, 100.0], [500.0, y, 100.0], [500.0, -y, 100.0]];
+        scene.solids.extend([front, below].into_iter().flat_map(|corners| quad(corners, None)));
+        let (mut walker, mut camera) = standing();
+        walk(&scene, &mut walker, &mut camera, 10.0, 40);
+        assert!(camera.position[0] < 200.0, "stands: {:?}", camera.position);
+        walker.lies = true;
+        walk(&scene, &mut walker, &mut camera, 0.0, 30);
+        assert!((camera.position[2] - LYING).abs() < 1.0, "lies: {:?}", camera.position);
+        walk(&scene, &mut walker, &mut camera, 10.0, 15);
+        assert!((250.0..450.0).contains(&camera.position[0]), "{:?}", camera.position);
+        walker.lies = false;
+        walk(&scene, &mut walker, &mut camera, 0.0, 30);
+        assert!(camera.position[2] < 100.0, "no room to stand: {:?}", camera.position);
+        walk(&scene, &mut walker, &mut camera, 10.0, 40);
+        assert!((camera.position[2] - EYE_HEIGHT).abs() < 1.0, "stands up: {:?}", camera.position);
     }
 
     fn standing() -> (Walker, Camera) {
@@ -361,13 +568,121 @@ mod tests {
     }
 
     #[test]
+    fn climbs_through_no_floor_from_below() {
+        // A ledge that has no lower side, above the foot of a wall.
+        let mut scene = Scene::default();
+        scene.solids.extend(floor(-600.0, 600.0, 0.0));
+        scene.solids.extend(floor(0.0, 400.0, 300.0));
+        let (x, y) = (400.0, 500.0);
+        let wall = [[x, -y, 0.0], [x, -y, 900.0], [x, y, 900.0], [x, y, 0.0]];
+        scene.solids.extend(quad(wall, None));
+        let mut camera = Camera { position: [350.0, 0.0, EYE_HEIGHT], yaw: 0.0, pitch: 0.0 };
+        let mut walker = Walker::new(&camera);
+        for _ in 0..300 {
+            walker.walk(&mut camera, &scene, [6.0, 0.0], Up::Climb, 0.02);
+        }
+        assert!(walker.feet > 50.0 && walker.feet + EYE_HEIGHT < 300.0, "{}", walker.feet);
+    }
+
+    #[test]
+    fn corners_do_not_push_through_walls() {
+        // The end of a passage that is narrower than somebody.
+        for half in [16.0, 20.0, 24.0, 28.0, 32.0_f32] {
+            let mut scene = Scene::default();
+            scene.solids.extend(floor(-600.0, 600.0, 0.0));
+            for [x, y, to_x, to_y] in
+                [[-half, -500.0, -half, 0.0], [half, -500.0, half, 0.0], [-half, 0.0, half, 0.0]]
+            {
+                let wall = [[x, y, 0.0], [x, y, 900.0], [to_x, to_y, 900.0], [to_x, to_y, 0.0]];
+                scene.solids.extend(quad(wall, None));
+            }
+            for (start, turn) in (1..40_u8).flat_map(|start| (0..16_u8).map(move |i| (start, i))) {
+                let position = [0.0, -f32::from(start), EYE_HEIGHT];
+                let mut camera = Camera { position, yaw: 0.0, pitch: 0.0 };
+                let mut walker = Walker::new(&camera);
+                let (y, x) = (f32::from(turn) / 8.0 * std::f32::consts::PI).sin_cos();
+                for _ in 0..20 {
+                    walker.walk(&mut camera, &scene, [x * 15.0, y * 15.0], Up::Climb, 0.02);
+                }
+                let [x, y, _] = camera.position;
+                assert!(x.abs() < half && y < 0.0, "{half} {start} {turn}: {x} {y}");
+            }
+        }
+    }
+
+    #[test]
     fn jumps_and_lands() {
         let (scene, (mut walker, mut camera)) = (scene(), standing());
-        walker.walk(&mut camera, &scene, [0.0; 2], true, 0.02);
+        walker.walk(&mut camera, &scene, [0.0; 2], Up::Jump, 0.02);
         walk(&scene, &mut walker, &mut camera, 0.0, 10);
         assert!(walker.feet > 40.0);
         walk(&scene, &mut walker, &mut camera, 0.0, 60);
         assert!(walker.feet.abs() < 0.01 && walker.rise == 0.0);
+    }
+
+    #[test]
+    fn climbs_walls_up_to_the_ceiling() {
+        // A block, 300 high, with a wide top.
+        let block = |ceiling: Option<f32>| {
+            let mut scene = Scene::default();
+            scene.solids.extend(floor(-1000.0, 1000.0, 0.0));
+            let y = 500.0;
+            let top =
+                [[200.0, -y, 300.0], [900.0, -y, 300.0], [900.0, y, 300.0], [200.0, y, 300.0]];
+            let front = [[200.0, -y, 0.0], [200.0, -y, 300.0], [200.0, y, 300.0], [200.0, y, 0.0]];
+            scene.solids.extend([top, front].into_iter().flat_map(|corners| quad(corners, None)));
+            if let Some(z) = ceiling {
+                let low = [[-900.0, -y, z], [-900.0, y, z], [900.0, y, z], [900.0, -y, z]];
+                scene.solids.extend(quad(low, None));
+            }
+            scene
+        };
+        let climb = |scene: &Scene| {
+            let (mut walker, mut camera) = standing();
+            for _ in 0..200 {
+                walker.walk(&mut camera, scene, [6.0, 0.0], Up::Climb, 0.02);
+            }
+            (walker.feet, camera.position[0])
+        };
+        let (feet, x) = climb(&block(None));
+        assert!((feet - 300.0).abs() < 1.0 && x > 300.0, "on top: {feet} {x}");
+        let (feet, x) = climb(&block(Some(350.0)));
+        assert!(feet < 350.0 - EYE_HEIGHT && x < 200.0, "no room: {feet} {x}");
+    }
+
+    #[test]
+    fn nobody_slips_under_a_slab_while_falling() {
+        // Its side is open, and a wall below it reaches up to it.
+        let mut scene = Scene::default();
+        scene.solids.extend(floor(-1000.0, 1000.0, 0.0));
+        let y = 500.0;
+        let slab = [[100.0, -y, 480.0], [100.0, y, 480.0], [900.0, y, 480.0], [900.0, -y, 480.0]];
+        let wall = [[100.0, -y, 0.0], [100.0, y, 0.0], [100.0, y, 480.0], [100.0, -y, 480.0]];
+        scene.solids.extend([slab, wall].into_iter().flat_map(|corners| quad(corners, None)));
+        let mut camera = Camera { position: [30.0, 0.0, 600.0], yaw: 0.0, pitch: 0.0 };
+        let mut walker = Walker::new(&camera);
+        walk(&scene, &mut walker, &mut camera, 10.0, 100);
+        assert!(camera.position[0] < 100.0 && walker.feet == 0.0, "{:?}", camera.position);
+    }
+
+    #[test]
+    fn whoever_fell_into_a_narrow_gap_gets_out() {
+        let mut scene = Scene::default();
+        scene.solids.extend(floor(-1000.0, 1000.0, 0.0));
+        // Two walls 40 apart, closed at one end.
+        let wall = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            quad([[x0, y0, 0.0], [x1, y1, 0.0], [x1, y1, 300.0], [x0, y0, 300.0]], None)
+        };
+        scene.solids.extend(wall(-200.0, -20.0, 200.0, -20.0));
+        scene.solids.extend(wall(-200.0, 20.0, 200.0, 20.0));
+        scene.solids.extend(wall(-200.0, -20.0, -200.0, 20.0));
+        let (mut walker, mut camera) = standing();
+        walk(&scene, &mut walker, &mut camera, -6.0, 100);
+        assert!(camera.position[0] > -200.0, "through the end: {:?}", camera.position);
+        walk(&scene, &mut walker, &mut camera, 6.0, 100);
+        assert!(camera.position[0] > 250.0, "not out: {:?}", camera.position);
+        walk(&scene, &mut walker, &mut camera, -6.0, 100);
+        assert!(camera.position[0] > 200.0, "in again: {:?}", camera.position);
     }
 
     #[test]

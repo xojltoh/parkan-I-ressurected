@@ -8,6 +8,8 @@ mod bearings;
 mod cockpit;
 mod controls;
 mod display;
+#[cfg(test)]
+mod explore;
 mod face;
 mod film;
 mod game;
@@ -19,11 +21,13 @@ mod movers;
 mod options;
 #[cfg(test)]
 mod original;
+mod pages;
 mod passage;
 #[cfg(test)]
 mod playthrough;
 mod render;
 mod robot;
+mod rooms;
 mod russian;
 mod save;
 mod scene;
@@ -36,6 +40,7 @@ mod terminal;
 mod voyage;
 mod walk;
 mod window;
+mod works;
 
 use anyhow::{Context, Result, bail};
 use library::Library;
@@ -54,6 +59,7 @@ or a station such as LAB1; its levels are joined by their outer doors.
 Mouse, W A S D   look and move     Left, right button   laser, other gun
 Space            jump              1 2 3, wheel         other gun
 Shift            faster            4                    aim mark
+Ctrl             lie down, stand up               Q, Ins   climb a wall
 Escape           menu, options, quit
 H                helmet            M                    music
 F5, F9           save, load        L                    full brightness
@@ -67,7 +73,7 @@ fn main() -> Result<()> {
         [game] if !game.starts_with('-') => window::run(Path::new(game), None),
         [game, level] => window::run(Path::new(game), Some(level)),
         [game, level, "--shot", file, ref angles @ ..] if angles.len() <= 2 => {
-            let (scene, start) = Library::open(Path::new(game))?.load(level)?;
+            let (scene, start) = Library::open(Path::new(game))?.load(level, None)?;
             let angle = |i: usize, default: f32| match angles.get(i) {
                 Some(degrees) => degrees.parse().map(f32::to_radians).context("invalid angle"),
                 None => Ok(default),

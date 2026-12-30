@@ -1,12 +1,15 @@
 //! The instruments of the player's ship.
 
 use crate::bearings::{self, Bearings};
-use crate::controls::{self, Controls, Signs};
+use crate::controls::{self, Controls};
 use crate::display::{self, Goods, Screens, Side};
+use crate::face::{Faces, Speaker};
 use crate::hud::{
-    GREEN, RED, WHITE, YELLOW, centered, font, paint, paint_at, sprite, text, width, wrap,
+    GREEN, RED, SCREEN, WHITE, YELLOW, centered, fill, font, paint, paint_at, scaled, sprite, text,
+    width, wrap,
 };
 use crate::library::{Library, is_russian, open_archive};
+use crate::pages::{Displays, Opening, Page};
 use crate::render::Frame;
 use anyhow::Result;
 use parkan_formats::font::Font;
@@ -14,10 +17,10 @@ use parkan_formats::image::Palette;
 use parkan_formats::sprite::Sprite;
 use parkan_formats::starmap::StarMap;
 use parkan_space::class::{CLASSES, FIRST_DRONE};
-use parkan_space::flight::{BodyKind, FUEL, Flight, HATE, Role, Ship, Target};
+use parkan_space::flight::{BodyKind, Flight, HATE, Role, Ship, Target};
 use parkan_space::names;
-use parkan_space::player::Player;
 use parkan_space::vector::{Vector, distance, length, scale, subtract};
+use std::ops::Range;
 use std::path::Path;
 
 const BLUE: u32 = 0x0070_90ff;
@@ -35,6 +38,8 @@ const LETTERS: [char; 9] =
 const SAYINGS: [usize; 2] = [228, 332];
 const LAST_LINE: usize = 273;
 const LINE: usize = 10;
+/// Where a display says that it has nothing to show.
+const NOTHING: usize = 400;
 const MOST_LINES: usize = 8;
 const DAY: u64 = 86_400;
 const MONTHS: [u64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -49,6 +54,8 @@ const RADAR_SIZE: f64 = 68.0;
 const RADAR_TILT: f64 = 28.0;
 /// Four sizes of each kind.
 const MARKERS: usize = 24;
+/// The edge of a page that opens, from outside.
+const EDGES: [u8; 4] = [22, 17, 12, 7];
 
 pub struct Cockpit {
     cabin: Sprite,
@@ -58,50 +65,9 @@ pub struct Cockpit {
     small: Font,
     large: Font,
     goods: Goods,
+    faces: Faces,
     bearings: Bearings,
     markers: Vec<Sprite>,
-}
-
-/// What the left display shows.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Page {
-    Damage,
-    /// The ship that is the target.
-    Target,
-    /// What can be chosen with the mouse.
-    Menu,
-    /// One of the things aboard, by its number.
-    Hold(usize),
-}
-
-impl Default for Page {
-    fn default() -> Self {
-        Self::Hold(FUEL)
-    }
-}
-
-impl Page {
-    pub fn next(self, player: &Player) -> Self {
-        let first = match self {
-            Self::Damage => return Self::Target,
-            Self::Menu | Self::Target => 0,
-            Self::Hold(item) => item + 1,
-        };
-        let next = (first..player.items.len()).find(|&item| player.items[item] > 0);
-        next.map_or(Self::Damage, Self::Hold)
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct Displays {
-    pub page: Page,
-    pub signs: Signs,
-    /// Nothing but space is seen.
-    pub is_open: bool,
-    /// A pilot is seen on the right display.
-    pub is_called: bool,
-    /// Where the mouse is, while it does not turn the ship.
-    pub pointer: Option<[usize; 2]>,
 }
 
 impl Cockpit {
@@ -115,6 +81,7 @@ impl Cockpit {
             small: font(&pictures, "FONT1.NFT")?,
             large: font(&library.system, "MEDIUM.NFT")?,
             goods: Goods::open(&pictures)?,
+            faces: Faces::open(game)?,
             bearings: Bearings::open(&pictures)?,
             markers: (1..=MARKERS)
                 .map(|i| sprite(&pictures, &format!("MARKER{i:02}.NGB")))
@@ -122,7 +89,14 @@ impl Cockpit {
         })
     }
 
-    pub fn draw(&self, frame: &mut Frame, map: &StarMap, flight: &Flight, displays: Displays) {
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        map: &StarMap,
+        flight: &Flight,
+        displays: &Displays,
+        speaker: Option<&Speaker>,
+    ) {
         if !displays.signs.looks_back {
             self.mark_target(frame, flight);
         }
@@ -132,23 +106,25 @@ impl Cockpit {
         paint(frame, &self.cabin, &self.palette);
         let palette = &self.palette;
         self.screens.panel(frame, palette, &flight.player);
-        self.screens.backs(frame, palette);
+        self.screens.lamps(frame, palette, displays.active);
         self.radar(frame, flight);
-        match displays.page {
-            Page::Menu => self.controls.menu(frame, palette, flight.tick, displays.pointer),
-            Page::Damage => self.screens.own_ship(frame, palette, &flight.player),
-            Page::Target => match flight.player.target {
-                Some(Target::Ship(id)) if flight.ships.contains_key(&id) => {
-                    self.ship(frame, flight, &flight.ships[&id], Side::Left);
+        for side in Side::BOTH {
+            let draw = |frame: &mut Frame, page| match page {
+                Page::Connection => self.connection(frame, speaker, side),
+                Page::Planet => self.planet(frame, map, flight, side),
+                page => self.page(frame, flight, displays, (side, page)),
+            };
+            match displays.opening(side) {
+                Some(opening) => {
+                    let under = Patch::take(frame, side);
+                    draw(frame, opening.before);
+                    let before = Patch::take(frame, side);
+                    under.put(frame, |_| true);
+                    draw(frame, displays.page(side));
+                    self.open_page(frame, side, &opening, &before);
                 }
-                _ => display::left(frame, &self.small, 0, WHITE, "NO TARGET"),
-            },
-            Page::Hold(item) => {
-                self.goods.draw(frame, palette, &self.small, &flight.player, item);
+                None => draw(frame, displays.page(side)),
             }
-        }
-        if !displays.is_called {
-            self.target(frame, map, flight);
         }
         self.bearings.strips(frame, palette);
         self.titles(frame, map, flight);
@@ -166,9 +142,9 @@ impl Cockpit {
     }
 
     /// Says what the mouse points at.
-    pub fn hint(&self, frame: &mut Frame, displays: Displays) {
+    pub fn hint(&self, frame: &mut Frame, displays: &Displays) {
         if let Some(at) = displays.pointer {
-            controls::hint(frame, &self.small, at, displays.page == Page::Menu);
+            controls::hint(frame, &self.small, at, displays.pages());
         }
     }
 
@@ -187,33 +163,72 @@ impl Cockpit {
         centered(frame, &self.small, 190, WHITE, "F9: LOAD   ENTER: START AGAIN");
     }
 
-    fn target(&self, frame: &mut Frame, map: &StarMap, flight: &Flight) {
-        let say = |frame: &mut Frame, line, color, words: &str| {
-            display::right(frame, &self.small, line, color, words);
-        };
-        match flight.player.target {
-            Some(Target::Ship(id)) if flight.ships.contains_key(&id) => {
-                let ship = &flight.ships[&id];
-                self.ship(frame, flight, ship, Side::Right);
-                let clan = names::CLAN_NAMES[usize::from(ship.clan)];
-                let color = attitude(flight, ship.clan, ship.role);
-                say(frame, 0, color, clan);
+    /// A page of a display that is about the player's ship or the target.
+    fn page(
+        &self,
+        frame: &mut Frame,
+        flight: &Flight,
+        displays: &Displays,
+        (side, page): (Side, Page),
+    ) {
+        let (palette, player) = (&self.palette, &flight.player);
+        self.screens.back(frame, palette, side);
+        match page {
+            Page::Menu => {
+                self.controls.menu(frame, palette, flight.tick, displays.pointer, side);
+                display::button(frame, &self.small, side, "WALK");
             }
-            Some(Target::Body(body)) if body < flight.bodies.len() => {
-                let body = &flight.bodies[body];
-                if let BodyKind::Planet(planet) = body.kind {
-                    let planet = &map.planets[planet];
-                    self.screens.planet(frame, &self.palette, planet);
-                    let clan = names::CLAN_NAMES[usize::from(planet.clan)];
-                    say(frame, 1, attitude(flight, planet.clan, Role::Guard), clan);
-                    say(frame, 6, WHITE, &format!("MINE {}  PLANT {}", planet.mine, planet.plant));
+            Page::Damage => self.screens.own_ship(frame, palette, player, side),
+            Page::Hold if player.items[displays.item] > 0 => {
+                self.goods.draw(frame, palette, &self.small, player, displays.item, side);
+                if displays.may_send {
+                    display::button(frame, &self.small, side, "SEND");
                 }
-                say(frame, 0, GREEN, &names::body(map, body));
-                let away = distance(body.position, flight.player.position);
-                say(frame, display::LINES - 1, WHITE, &format!("DISTANCE: {}", long(away)));
             }
-            _ => say(frame, 0, WHITE, "NO TARGET"),
+            Page::Hold => self.nothing(frame, side, "NO ITEMS AVAILABLE"),
+            _ => match player.target {
+                Some(Target::Ship(id)) if flight.ships.contains_key(&id) => {
+                    self.ship(frame, flight, &flight.ships[&id], side);
+                }
+                _ => self.nothing(frame, side, "NO SHIP SELECTED"),
+            },
         }
+    }
+
+    fn nothing(&self, frame: &mut Frame, side: Side, words: &str) {
+        let [middle, _] = side.middle();
+        let x = middle - width(&self.small, words) / 2;
+        text(frame, &self.small, [x, NOTHING], GREEN, words);
+    }
+
+    fn connection(&self, frame: &mut Frame, speaker: Option<&Speaker>, side: Side) {
+        if let Some(speaker) = speaker {
+            self.faces.draw(frame, speaker, &self.small, &self.palette, side);
+        } else {
+            self.screens.back(frame, &self.palette, side);
+            self.nothing(frame, side, "NO OPPONENT AVAILABLE");
+        }
+    }
+
+    fn planet(&self, frame: &mut Frame, map: &StarMap, flight: &Flight, side: Side) {
+        self.screens.back(frame, &self.palette, side);
+        let say = |frame: &mut Frame, line, color, words: &str| {
+            display::say(frame, &self.small, side, line, color, words);
+        };
+        let Some(body) = flight.shown_body().and_then(|body| flight.bodies.get(body)) else {
+            self.nothing(frame, side, "NO PLANET SELECTED");
+            return;
+        };
+        if let BodyKind::Planet(planet) = body.kind {
+            let planet = &map.planets[planet];
+            self.screens.planet(frame, &self.palette, planet, side);
+            let clan = names::CLAN_NAMES[usize::from(planet.clan)];
+            say(frame, 1, attitude(flight, planet.clan, Role::Guard), clan);
+            say(frame, 6, WHITE, &format!("MINE {}  PLANT {}", planet.mine, planet.plant));
+        }
+        say(frame, 0, GREEN, &names::body(map, body));
+        let away = distance(body.position, flight.player.position);
+        say(frame, display::LINES - 1, WHITE, &format!("DISTANCE: {}", long(away)));
     }
 
     fn ship(&self, frame: &mut Frame, flight: &Flight, ship: &Ship, side: Side) {
@@ -221,6 +236,25 @@ impl Cockpit {
         let away = distance(ship.position, flight.player.position);
         let words = format!("DISTANCE: {}", long(away));
         display::caption(frame, &self.small, side, YELLOW, &words);
+    }
+
+    /// Leaves the page before around the part that is open, with an edge.
+    fn open_page(&self, frame: &mut Frame, side: Side, opening: &Opening, before: &Patch) {
+        let window = opening.window();
+        let depth = |[x, y]: [usize; 2]| {
+            let [x, y] = [x, y].map(|at| i32::try_from(at).unwrap_or(0));
+            let [left, top, right, bottom] = window;
+            (x - left).min(y - top).min(right - x).min(bottom - y)
+        };
+        before.put(frame, |at| depth(at) < 0);
+        let [left, top, right, bottom] = side.area();
+        for at in (top..=bottom).flat_map(|y| (left..=right).map(move |x| [x, y])) {
+            let edge = usize::try_from(depth(at)).ok().and_then(|depth| EDGES.get(depth));
+            if let Some(&edge) = edge.filter(|_| self.screens.covers(side, at)) {
+                let [r, g, b] = self.palette.color(edge);
+                fill(frame, at, u32::from_be_bytes([0, r, g, b]));
+            }
+        }
     }
 
     /// A box around the target, where to shoot, and the ring in the middle.
@@ -323,6 +357,36 @@ impl Cockpit {
     }
 }
 
+/// What was seen where a display is.
+struct Patch {
+    /// Rows and columns of the frame.
+    rows: Range<usize>,
+    columns: Range<usize>,
+    pixels: Vec<u32>,
+}
+
+impl Patch {
+    fn take(frame: &Frame, side: Side) -> Self {
+        let [left, top, right, bottom] = side.area();
+        let columns = scaled(left, frame.width, 0).start..scaled(right, frame.width, 0).end;
+        let rows = scaled(top, frame.height, 1).start..scaled(bottom, frame.height, 1).end;
+        let row = |y: usize| frame.pixels[y * frame.width..][columns.clone()].iter().copied();
+        let pixels = rows.clone().flat_map(row).collect();
+        Self { rows, columns, pixels }
+    }
+
+    /// Puts back what belongs to some places of the original screen.
+    fn put(&self, frame: &mut Frame, belongs: impl Fn([usize; 2]) -> bool) {
+        let (width, height) = (frame.width, frame.height);
+        let places = self.rows.clone().flat_map(|y| self.columns.clone().map(move |x| (x, y)));
+        for ((x, y), &pixel) in places.zip(&self.pixels) {
+            if belongs([x * SCREEN[0] / width, y * SCREEN[1] / height]) {
+                frame.pixels[y * width + x] = pixel;
+            }
+        }
+    }
+}
+
 /// The color of friends and enemies.
 fn attitude(flight: &Flight, clan: u8, role: Role) -> u32 {
     if role == Role::Drone {
@@ -365,20 +429,6 @@ fn long(away: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pages_of_the_left_display() {
-        let mut player = Player::default();
-        player.items.fill(0);
-        (player.items[2], player.items[FUEL]) = (1, 250);
-        let mut page = Page::Damage;
-        for expected in [Page::Target, Page::Hold(2), Page::Hold(FUEL), Page::Damage] {
-            page = page.next(&player);
-            assert_eq!(page, expected);
-        }
-        player.items.fill(0);
-        assert_eq!(Page::Menu.next(&player), Page::Damage);
-    }
 
     #[test]
     fn time_is_readable() {

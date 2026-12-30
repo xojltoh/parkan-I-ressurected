@@ -298,6 +298,7 @@ impl Campaign {
             clan: galaxy::UNKNOWN,
             role: Role::Guard,
             attacking: false,
+            is_from_meeting: false,
             position: crate::vector::add(self.flight.player.position, away),
             frame: crate::vector::Frame::default(),
             speed: 0,
@@ -364,13 +365,17 @@ impl Campaign {
     }
 
     /// Ships are asked what they want when the player looks at them.
-    pub fn choose_target(&mut self, choice: Choice) {
-        self.flight.choose_target(choice);
-        self.meet_target();
+    /// Returns false if there is none.
+    pub fn choose_target(&mut self, choice: Choice) -> bool {
+        let is_chosen = self.flight.choose_target(choice);
+        if is_chosen {
+            self.meet_target();
+        }
+        is_chosen
     }
 
-    /// A point of the sky with a planet, or the next one.
-    pub fn choose_planet(&mut self) {
+    /// The next planet or moon, or the one before.
+    pub fn choose_planet(&mut self, is_forward: bool) {
         let bodies = &self.flight.bodies;
         let is_planet =
             |&i: &usize| matches!(bodies[i].kind, BodyKind::Planet(_) | BodyKind::Satellite(_));
@@ -379,8 +384,8 @@ impl Campaign {
             // A ship that called has taken its place.
             _ => self.flight.player.planet.unwrap_or(0),
         };
-        let next =
-            (current + 1..bodies.len()).chain(0..=current.min(bodies.len() - 1)).find(is_planet);
+        let step = if is_forward { 1 } else { bodies.len() - 1 };
+        let next = (1..=bodies.len()).map(|i| (current + i * step) % bodies.len()).find(is_planet);
         self.flight.player.planet = next;
         self.flight.player.target = next.map(crate::flight::Target::Body);
         if self.flight.player.autopilot {

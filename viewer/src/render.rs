@@ -315,7 +315,7 @@ impl<'a> View<'a> {
         let turn = (seconds * FRAMES_PER_SECOND) as usize;
         let Part { scene, actors, .. } = part;
         let door = part.opening.and_then(|(_, door)| door);
-        for surface in surfaces {
+        for surface in surfaces.iter().filter(|surface| scene.rivals.has(surface.rooms)) {
             if door.is_some() && surface.slide.map(|slide| slide.mover) == door {
                 continue;
             }
@@ -643,6 +643,7 @@ mod tests {
             texel_density: 1.0,
             slide: None,
             lamplight: Vec::new(),
+            rooms: [None; 2],
         }
     }
 

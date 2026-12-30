@@ -2,11 +2,12 @@
 
 use crate::campaign::{Campaign, KEY, LARGE_JUMPER, NoJump, SMALL_JUMPER};
 use crate::contact::Offer;
+use crate::economy::CORPSE;
 use crate::flight::{Body, BodyKind, EMBRYO, Event, FUEL, PENETRATOR, Role, Target};
 use crate::galaxy::{EMPTY, PARKAN};
 use crate::mission::Task;
 use crate::player::{Choice, Controls, WHOLE};
-use crate::visit::{Deeds, NoDeal, Place, Secret, Stay};
+use crate::visit::{Deeds, NoDeal, Place, Robots, Secret, Stay, Works};
 
 fn start(seed: u64) -> Campaign {
     Campaign::new(seed, Vec::new())
@@ -110,18 +111,111 @@ fn two_robots_found_a_colony() {
 }
 
 #[test]
+fn one_robot_founds_nothing() {
+    let mut campaign = start(8);
+    let planet = first_planet(&campaign);
+    let there = &mut campaign.map.planets[planet];
+    (there.clan, there.mine, there.mine_robots) = (EMPTY, 0, 0);
+    (there.plant, there.plant_robots, there.defenders) = (0, 0, 0);
+    campaign.stores[planet].stock[EMBRYO] = 0.0;
+    campaign.flight.player.items[EMBRYO] = 1;
+    let stay = land(&mut campaign, planet);
+    campaign.sell(&stay, EMBRYO).unwrap();
+    let deeds = deeds(&campaign, &stay);
+    campaign.leave(&stay, &deeds);
+    assert_eq!(campaign.map.planets[planet].clan, EMPTY);
+}
+
+#[test]
 fn a_beaten_colony_changes_hands() {
     let mut campaign = start(8);
     let planet = first_planet(&campaign);
     let there = &mut campaign.map.planets[planet];
-    (there.clan, there.mine_robots, there.plant_robots) = (3, 4, 0);
+    (there.clan, there.mine, there.mine_robots, there.plant_robots) = (3, 2, 4, 0);
     let stay = land(&mut campaign, planet);
-    assert!(stay.robots >= 4 && !stay.own);
+    assert!(stay.robots.all() >= 4 && !stay.own);
     let deeds = Deeds { broken: stay.robots, cleared: true, relation: -50, ..Deeds::default() };
     campaign.leave(&stay, &deeds);
     assert_eq!(campaign.map.planets[planet].clan, PARKAN);
     assert_eq!(campaign.map.planets[planet].mine_robots, 0);
     assert_eq!(campaign.flight.relations[usize::from(stay.clan)], -50);
+}
+
+#[test]
+fn all_fuel_of_the_own_clan_lies_around() {
+    for (clan, fuel) in [(3, 25), (PARKAN, 1000)] {
+        let mut campaign = start(8);
+        let planet = first_planet(&campaign);
+        let there = &mut campaign.map.planets[planet];
+        (there.clan, there.mine, there.mine_robots) = (clan, 0, 0);
+        (there.plant, there.plant_robots) = (0, 0);
+        campaign.stores[planet].stock[FUEL] = 1000.0;
+        let stay = land(&mut campaign, planet);
+        assert!(stay.finds.contains(&(FUEL, fuel)), "{clan}: {:?}", stay.finds);
+    }
+}
+
+#[test]
+fn each_worker_has_two_guards_and_those_who_break_are_missed() {
+    let mut campaign = start(8);
+    let planet = first_planet(&campaign);
+    let there = &mut campaign.map.planets[planet];
+    (there.clan, there.mine, there.mine_robots) = (3, 2, 4);
+    (there.plant, there.plant_robots) = (1, 2);
+    let stay = land(&mut campaign, planet);
+    assert_eq!(stay.robots, Robots { guards: 12, miners: 4, workers: 2 });
+    assert_eq!(stay.works, Some(Works { shafts: 2, shops: 1 }));
+    let broken = Robots { guards: 1, miners: 3, workers: 0 };
+    campaign.leave(&stay, &Deeds { broken, ..deeds(&campaign, &stay) });
+    let there = &campaign.map.planets[planet];
+    assert_eq!((there.mine_robots, there.plant_robots, there.defenders), (1, 2, 11));
+}
+
+#[test]
+fn robots_are_made_of_the_remains_of_others() {
+    let mut campaign = start(8);
+    let planet = first_planet(&campaign);
+    let stay = land(&mut campaign, planet);
+    let corpses = campaign.stores[planet].count(CORPSE);
+    let before = campaign.flight.player.items[CORPSE];
+    // Three can be used, and two of them are taken.
+    let deeds = Deeds {
+        broken: Robots::guards(4),
+        remains: 3,
+        taken: vec![(CORPSE, 2)],
+        ..deeds(&campaign, &stay)
+    };
+    campaign.leave(&stay, &deeds);
+    assert_eq!(campaign.stores[planet].count(CORPSE), corpses + 1);
+    assert_eq!(campaign.flight.player.items[CORPSE], before + 2);
+}
+
+#[test]
+fn a_beaten_colony_is_kept_by_its_guard_ships_and_new_robots() {
+    for (has_guard, embryos) in [(true, 0.0), (false, 2.0)] {
+        let mut campaign = start(8);
+        let planet = first_planet(&campaign);
+        let there = &mut campaign.map.planets[planet];
+        (there.clan, there.mine, there.mine_robots, there.plant_robots) = (3, 2, 4, 0);
+        campaign.stores[planet].stock[EMBRYO] = embryos;
+        let body = body(&campaign, planet);
+        campaign.flight.ships.retain(|_, ship| ship.role != Role::Guard);
+        let id = *campaign.flight.ships.keys().next().unwrap();
+        let ship = campaign.flight.ships.get_mut(&id).unwrap();
+        (ship.role, ship.home) = (if has_guard { Role::Guard } else { Role::Orbiter }, body);
+        let stay = land(&mut campaign, planet);
+        let deeds = Deeds { broken: stay.robots, cleared: true, ..Deeds::default() };
+        campaign.leave(&stay, &deeds);
+        assert_eq!(campaign.map.planets[planet].clan, 3, "guard: {has_guard}");
+
+        // The orbiter alone keeps nothing.
+        campaign.flight.ships.get_mut(&id).unwrap().role = Role::Orbiter;
+        campaign.stores[planet].stock[EMBRYO] = 0.0;
+        let stay = land(&mut campaign, planet);
+        let deeds = Deeds { broken: stay.robots, cleared: true, ..Deeds::default() };
+        campaign.leave(&stay, &deeds);
+        assert_eq!(campaign.map.planets[planet].clan, PARKAN);
+    }
 }
 
 #[test]
@@ -191,7 +285,7 @@ fn the_story_can_be_played_to_its_end() {
         let ship = campaign.flight.ships.iter().find(|(_, ship)| ship.cargo[LARGE_JUMPER] > 0);
         let id = *ship.unwrap().0;
         let stay = campaign.board(id).unwrap();
-        assert!(stay.world == "SHIP10" && stay.robots == 0);
+        assert!(stay.world == "SHIP10" && stay.robots.all() == 0);
         let taken = Deeds { taken: vec![(LARGE_JUMPER, 1)], ..deeds(&campaign, &stay) };
         campaign.leave(&stay, &taken);
         while campaign.story.step < 12 {
@@ -357,11 +451,11 @@ fn the_first_transport_calls_and_begins_the_story() {
 #[test]
 fn a_call_does_not_change_the_order_of_planets() {
     let mut campaign = start(3);
-    campaign.choose_planet();
+    campaign.choose_planet(true);
     let first = campaign.flight.player.target;
     let id = *campaign.flight.ships.keys().next().unwrap();
     campaign.flight.player.target = Some(Target::Ship(id));
-    campaign.choose_planet();
+    campaign.choose_planet(true);
     assert!(matches!(campaign.flight.player.target, Some(Target::Body(_))));
     assert_ne!(campaign.flight.player.target, first);
 }

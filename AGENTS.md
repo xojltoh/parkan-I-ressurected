@@ -32,6 +32,7 @@ also run the tests that need an original installation:
   `starchart.rs` the star map; `sky.rs`, `cockpit.rs`,
   `display.rs` what is seen in space;
   `controls.rs` what can be clicked in the cockpit, `voyage/mouse.rs` clicks
+- `pages.rs` what the two displays of the cockpit show, and how pages open
 - `bearings.rs` the ring in the middle of the cockpit and the strips that show
   where the target, the star and the planet are
 - `menu.rs` load, save, start again, quit; `options.rs` what can be set there
@@ -41,13 +42,17 @@ also run the tests that need an original installation:
 - `library.rs` archives and loading levels; `scene.rs` a level ready to draw;
   `light.rs` light on walls and floors; `render.rs` drawing
 - `passage.rs` the level behind an open gate, seen and shot into from here
-- `walk.rs` collision; `movers.rs` doors and lifts
+- `walk.rs` collision, lying, climbing; `movers.rs` doors and lifts
+- `rooms.rs` rooms of a level that are in the same place; `works.rs` the shafts
+  and shops of a planet, and closing what it lacks
 - `game.rs` weapons, items, health; `robot.rs` behavior of robots;
   `speech.rs` what they say
 - `russian.rs` texts for the Russian edition; a new text needs a line there
 - `assets.rs` pictures and models of what moves; `hud.rs`, `sound.rs`
 
 `original.rs` plays all levels of a real installation without a window;
+`explore.rs` walks everywhere in the levels of the story, or of `WORLDS="LAB2"`,
+and finds what cannot be reached;
 `playthrough.rs` plays whole campaigns, from many seeds (`SEEDS=500`, and
 `LOGS=folder` for what happened in each).
 

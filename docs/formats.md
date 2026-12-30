@@ -70,10 +70,14 @@ lists, each a u16 count followed by its records, packed:
   are trees, 101 to 110 robots, 300 to 304 and 350 floating lights
   ("lustre"), 1000 to 1003 waypoints, 400 to 444 appear at random. The rest
   is unknown.
+- The rooms of `01A` (0 and 5), `ZAL4` (6 and 8) and `ZONE_3` (7 and 8) are in
+  the same place. The original only looks at the walls of the room somebody is
+  in; `rooms.rs` takes away the one that is further.
 - Rooms: 20 bytes. The first u16 is the kind: 41 to 50 chemicals, 51 to 60
-  radiation, 61 to 70 heat, 71 to 80 a virus, all of which hurt slowly. Others,
-  mostly 0 to 32 and 100, seem to be about light; the rest looks like leftovers of
-  memory. Room 0 of `PARKAN_X` and `PARKAN_Z` is the cockpit.
+  radiation, 61 to 70 heat, 71 to 80 a virus, all of which hurt slowly. 1 to 9
+  are shops of a plant and 10 the way there, 21 to 29 shafts of a mine and 30 the
+  way there, 31 to 40 stores of fuel. 100 is unknown; the rest looks like
+  leftovers of memory. Room 0 of `PARKAN_X` and `PARKAN_Z` is the cockpit.
 
 ## Level trees: `*.TRE` in `BIN.LIB`
 
@@ -319,3 +323,8 @@ Color 0 is the shadow.
   Pixels of water and glass (floors of kind 200, `WATER_01.A8` and `GLASS.A`)
   are no colors but rows of `WATER.ALF`. These floors stop nobody: in
   `I_STAN04` two pools are joined by a tunnel below.
+
+## Cursors: `*.CUR`
+
+The usual format of Windows. The game has `CURSOR.CUR` for the cockpit. Pixels
+that would invert what is below are left out.

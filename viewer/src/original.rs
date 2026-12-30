@@ -11,7 +11,8 @@ use crate::scene::Scene;
 use crate::session::{Controls, Session};
 use crate::voyage::{INTRODUCTION, Voyage};
 use crate::walk::{EYE_HEIGHT, floor_below, obstacle};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use parkan_space::visit::{Robots, Works};
 use std::collections::HashSet;
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
@@ -263,8 +264,12 @@ fn all_levels_can_be_played_and_saved() -> Result<()> {
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn space_is_seen() -> Result<()> {
-    use crate::cockpit::{Cockpit, Displays, Page};
+    use crate::cockpit::Cockpit;
+    use crate::display::Side;
+    use crate::face::Speaker;
+    use crate::pages::{Displays, Page};
     use crate::sky::Sky;
+    use parkan_space::contact::Mood;
     use parkan_space::flight::{BodyKind, Event, Flight, Target};
     use parkan_space::random::Random;
     use parkan_space::vector::{Frame as Axes, add, scale, unit};
@@ -277,21 +282,34 @@ fn space_is_seen() -> Result<()> {
     let mut cockpit = Cockpit::open(game, &Library::open(game)?, sky.palette())?;
     sky.enter(&map, &flight)?;
     let mut frame = Frame::new(960, 720);
-    let mut look = |name: &str, sky: &Sky, flight: &Flight, page: Page| -> Result<usize> {
-        sky.draw(&mut frame, flight, false);
-        let lit = frame.pixels.iter().filter(|&&pixel| pixel != 0).count();
-        cockpit.follow(flight);
-        cockpit.draw(&mut frame, &map, flight, Displays { page, ..Displays::default() });
-        cockpit.say(&mut frame, &[name]);
-        if flight.player.is_dead() {
-            cockpit.dead(&mut frame);
-        }
-        if let Some(folder) = std::env::var_os("PICTURES") {
-            crate::save(&frame, &Path::new(&folder).join(format!("{name}.png")))?;
-        }
-        Ok(lit)
-    };
-    look("start", &sky, &flight, Page::default())?;
+    let mut look =
+        |name: &str, sky: &Sky, flight: &Flight, shown: ([Page; 2], u8)| -> Result<usize> {
+            sky.draw(&mut frame, flight, false);
+            let lit = frame.pixels.iter().filter(|&&pixel| pixel != 0).count();
+            cockpit.follow(flight);
+            let (pages, ticks) = shown;
+            let mut displays = Displays::default();
+            (0..20).for_each(|_| displays.advance(|_| true));
+            for (side, page) in Side::BOTH.into_iter().zip(pages) {
+                displays.show(side, page);
+            }
+            (0..ticks).for_each(|_| displays.advance(|_| true));
+            let speaker = Speaker::new((flight.tick % 8) as u8, Mood::Calm, None);
+            cockpit.draw(&mut frame, &map, flight, &displays, Some(&speaker));
+            cockpit.say(&mut frame, &[name]);
+            if flight.player.is_dead() {
+                cockpit.dead(&mut frame);
+            }
+            if let Some(folder) = std::env::var_os("PICTURES") {
+                crate::save(&frame, &Path::new(&folder).join(format!("{name}.png")))?;
+            }
+            Ok(lit)
+        };
+    look("start", &sky, &flight, ([Page::Menu; 2], 20))?;
+    let pages = [Page::Damage, Page::Connection];
+    for ticks in [1, 4, 7] {
+        look(&format!("opening{ticks}"), &sky, &flight, (pages, ticks))?;
+    }
     let bodies = flight.bodies.clone();
     for (i, body) in bodies.iter().enumerate() {
         let aside = if body.kind == BodyKind::Star { [0.0, 0.3, -1.0] } else { [0.5, 0.2, -1.0] };
@@ -300,7 +318,7 @@ fn space_is_seen() -> Result<()> {
         flight.player.frame = Axes::default().facing(scale(way, -1.0));
         flight.player.target = Some(Target::Body(i));
         assert!(
-            look(&format!("body{i}"), &sky, &flight, Page::default())? > 20_000,
+            look(&format!("body{i}"), &sky, &flight, ([Page::Planet; 2], 20))? > 20_000,
             "{:?}",
             body.kind
         );
@@ -322,14 +340,26 @@ fn space_is_seen() -> Result<()> {
     flight.events = vec![Event::Explosion(place, 30.0, 3)];
     sky.follow(&flight);
     flight.tick += 6;
-    assert!(look("ships", &sky, &flight, Page::default())? > 20_000);
+    assert!(look("ships", &sky, &flight, ([Page::Hold, Page::Tracking], 20))? > 20_000);
+    let all = flight.ships.clone();
+    for (&id, ship) in &all {
+        let mut ship = ship.clone();
+        ship.frame = Axes::default().turned([0.35, 0.15, 0.0]);
+        let away = parkan_space::class::CLASSES[ship.class].size * 2.6;
+        ship.position = add(flight.player.position, [0.0, -10.0, away]);
+        flight.ships = [(id, ship)].into();
+        look(&format!("behind{id}"), &sky, &flight, ([Page::Menu; 2], 20))?;
+    }
+    flight.ships = all;
     flight.player.systems[2] = 0;
     for class in 0..parkan_space::class::CLASSES.len() as u32 {
         flight.player.target = Some(Target::Ship(class));
         let ship = flight.ships.get_mut(&class).context("no such ship")?;
         ship.damage = 1 << (class % 6);
-        let page = [Page::default(), Page::Damage, Page::Hold(0)][class as usize % 3];
-        look(&format!("class{class}"), &sky, &flight, page)?;
+        let other = [Page::Hold, Page::Damage, Page::Connection][class as usize % 3];
+        let pages = if class % 2 == 0 { [Page::Tracking, other] } else { [other, Page::Tracking] };
+        flight.tick += 1;
+        look(&format!("class{class}"), &sky, &flight, (pages, 20))?;
     }
     Ok(())
 }
@@ -413,19 +443,144 @@ fn use_computer(voyage: &mut Voyage, session: &mut Session, place: &str) -> Resu
     Ok(())
 }
 
+/// Flies straight at a planet or moon from nearby.
+fn land(voyage: &mut Voyage, session: &mut Session, body: usize) -> Result<()> {
+    use parkan_space::flight::Target;
+    use parkan_space::vector::{add, scale, unit};
+
+    let flight = &mut voyage.state.campaign.flight;
+    let there = flight.bodies[body].clone();
+    let up = unit([1.0, 0.5, -0.3]);
+    let player = &mut flight.player;
+    player.systems = [15; 8];
+    player.position = add(there.position, scale(up, there.radius * 1.3));
+    player.frame = player.frame.facing(scale(up, -1.0));
+    (player.speed, player.throttle) = (2, 2);
+    player.target = Some(Target::Body(body));
+    for _ in 0..600 {
+        voyage.advance(session, &HashSet::new(), 0.16)?;
+        if !voyage.is_in_space() {
+            return Ok(());
+        }
+    }
+    bail!("no landing on body {body} of system {}", voyage.state.campaign.flight.system)
+}
+
+/// Saves the game and goes on with what was saved.
+fn save_and_load(voyage: &mut Voyage, session: &mut Session) -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let mut save = session.snapshot();
+    save.voyage = Some(voyage.state.clone());
+    save.write(folder.path(), 0)?;
+    let save = Save::read(folder.path(), 0)?.context("no save")?;
+    voyage.load(save.voyage.clone().context("no voyage")?)?;
+    session.load(save)
+}
+
+/// The three machines of the story are started at their computers.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_story_ends_at_its_computers() -> Result<()> {
+    use parkan_space::campaign::{KEY, LARGE_JUMPER, SMALL_JUMPER};
+    use parkan_space::flight::{BodyKind, FUEL, PENETRATOR};
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    let mut voyage = Voyage::open(&game, &session)?;
+    let campaign = &mut voyage.state.campaign;
+    let items = &mut campaign.flight.player.items;
+    (items[SMALL_JUMPER], items[FUEL]) = (1, 1_000_000);
+    for _ in 0..8 {
+        campaign.tell();
+    }
+    campaign.flight.player.items[LARGE_JUMPER] = 1;
+    campaign.flight.player.items[KEY] = 1;
+    for _ in 0..4 {
+        campaign.tell();
+    }
+    ensure!(campaign.story.step == 12, "step {}", campaign.story.step);
+    let hegemount = campaign.story.vanished.context("no Hegemount")?;
+    ensure!(campaign.jump(hegemount).is_ok(), "no way to Hegemount");
+    let planets = |voyage: &Voyage, wanted: Option<usize>| {
+        let mut bodies = voyage.state.campaign.flight.bodies.iter();
+        bodies.position(|body| match body.kind {
+            BodyKind::Planet(planet) => wanted.is_none_or(|wanted| wanted == planet),
+            _ => false,
+        })
+    };
+
+    for world in ["TIME", "TELE", "ARGUS"] {
+        let campaign = &mut voyage.state.campaign;
+        let wanted = match world {
+            "TIME" => campaign.story.time_machine,
+            "TELE" => campaign.story.teleport,
+            _ => None,
+        };
+        ensure!(wanted.is_some() || world == "ARGUS", "nobody knows where {world} is");
+        if let Some(planet) = wanted {
+            let system = campaign.map.planets[planet].system;
+            ensure!(system == campaign.flight.system || campaign.jump(system).is_ok(), "{world}");
+            voyage.load(voyage.state.clone())?;
+        }
+        // For the shields of Hegemount and Argus.
+        voyage.state.campaign.flight.player.items[PENETRATOR] = 1;
+        let body = planets(&voyage, wanted).with_context(|| format!("no planet: {world}"))?;
+        land(&mut voyage, &mut session, body)?;
+        let stay = voyage.state.stay.clone().context("nowhere")?;
+        ensure!(stay.world == world, "{} instead of {world}", stay.world);
+        save_and_load(&mut voyage, &mut session)?;
+        session.go_to_screen()?;
+        let before = voyage.state.campaign.flight.time;
+        // Guards that are left keep it locked.
+        ensure!(!session.game.deeds().cleared, "nobody guards {world}");
+        for cleared in [false, true] {
+            if cleared {
+                session.game.remove_crew();
+            }
+            voyage.press(&mut session, KeyCode::KeyE)?;
+            ensure!(voyage.has_page(), "no computer in {world}");
+            voyage.press(&mut session, KeyCode::Enter)?;
+            let campaign = &voyage.state.campaign;
+            let is_used = match world {
+                "TIME" => campaign.flight.time != before,
+                "TELE" => voyage.is_in_space(),
+                _ => campaign.story.finished,
+            };
+            ensure!(is_used == cleared, "{world}: {is_used} with robots gone: {cleared}");
+            while voyage.has_page() && !cleared {
+                voyage.press(&mut session, KeyCode::Escape)?;
+            }
+        }
+        if world == "TIME" {
+            save_and_load(&mut voyage, &mut session)?;
+            session.return_to_ship()?;
+            voyage.press(&mut session, KeyCode::KeyE)?;
+            voyage.press(&mut session, KeyCode::Enter)?;
+            ensure!(voyage.is_in_space(), "no way back from the time machine");
+            let campaign = &mut voyage.state.campaign;
+            ensure!(campaign.jump(hegemount).is_ok(), "no way back to Hegemount");
+            ensure!(planets(&voyage, None).is_some(), "Hegemount is not there");
+            voyage.state.campaign.end_hegemount();
+        }
+        if world != "ARGUS" {
+            voyage.films.stop();
+        }
+    }
+    ensure!(voyage.films.is_showing(), "no film of the end");
+    Ok(())
+}
+
 /// Lands everywhere in some systems, uses each computer, goes through a gate
 /// if there is one, saves and loads, and flies on.
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn the_space_game_can_be_played() -> Result<()> {
-    use parkan_space::flight::{BodyKind, FUEL, Target};
-    use parkan_space::vector::{add, scale, unit};
+    use parkan_space::flight::{BodyKind, FUEL};
 
     let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
     let mut session = Session::open(&game, "LAB1")?;
     let mut voyage = Voyage::open(&game, &session)?;
     let mut frame = Frame::new(640, 480);
-    let folder = tempfile::tempdir()?;
     let keys = HashSet::new();
     voyage.draw_space(&mut frame);
     let mut worlds = HashSet::new();
@@ -433,25 +588,10 @@ fn the_space_game_can_be_played() -> Result<()> {
     for step in 0..12 {
         let system = voyage.state.campaign.flight.system;
         for body in 1..voyage.state.campaign.flight.bodies.len() {
-            let campaign = &mut voyage.state.campaign;
-            campaign.flight.player.systems = [15; 8];
-            let there = campaign.flight.bodies[body].clone();
-            if there.kind == BodyKind::Star {
+            if voyage.state.campaign.flight.bodies[body].kind == BodyKind::Star {
                 continue;
             }
-            let up = unit([1.0, 0.5, -0.3]);
-            let player = &mut campaign.flight.player;
-            player.position = add(there.position, scale(up, there.radius * 1.3));
-            player.frame = player.frame.facing(scale(up, -1.0));
-            (player.speed, player.throttle) = (2, 2);
-            player.target = Some(Target::Body(body));
-            for _ in 0..600 {
-                voyage.advance(&mut session, &keys, 0.16)?;
-                if !voyage.is_in_space() {
-                    break;
-                }
-            }
-            ensure!(!voyage.is_in_space(), "no landing on body {body} of system {system}");
+            land(&mut voyage, &mut session, body)?;
             ensure!(voyage.films.is_showing(), "no film for body {body} of system {system}");
             voyage.films.stop();
             landings += 1;
@@ -463,12 +603,7 @@ fn the_space_game_can_be_played() -> Result<()> {
             session.game.remove_robots();
             use_computer(&mut voyage, &mut session, &format!("{step}-{body}"))
                 .with_context(|| stay.world.clone())?;
-            let mut save = session.snapshot();
-            save.voyage = Some(voyage.state.clone());
-            save.write(folder.path(), 0)?;
-            let save = Save::read(folder.path(), 0)?.context("no save")?;
-            voyage.load(save.voyage.clone().context("no voyage")?)?;
-            session.load(save)?;
+            save_and_load(&mut voyage, &mut session)?;
             while !voyage.is_in_space() {
                 // Back where the visit began.
                 session.return_to_ship()?;
@@ -523,7 +658,7 @@ fn every_place_of_the_space_game_exists() -> Result<()> {
     let stay = voyage.state.campaign.board(ship).context("no ship")?;
     for world in session.library.world_names() {
         let mut stay = stay.clone();
-        (stay.world, stay.robots, stay.finds) = (world.clone(), 9, vec![(13, 1)]);
+        (stay.world, stay.robots, stay.finds) = (world.clone(), Robots::guards(9), vec![(13, 1)]);
         voyage.go_aboard(&mut session, stay).with_context(|| world.clone())?;
         voyage.films.stop();
         play(&mut session, 0.5).with_context(|| world.clone())?;
@@ -638,6 +773,34 @@ fn the_helmet_shows_how_the_player_is() -> Result<()> {
             ensure!(!seen.contains(&frame.pixels), "{i} {helmet} looks like another one");
             seen.push(frame.pixels.clone());
         }
+    }
+    Ok(())
+}
+
+/// Broken robots vanish, and what can be picked up lies there instead.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn robots_leave_remains() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let mut session = Session::open(&game, "LAB1")?;
+    // Away from the door the game starts at.
+    session.camera.yaw += std::f32::consts::PI;
+    let mut frame = Frame::new(640, 480);
+    let mut after = |kind: usize| {
+        session.break_robot(kind)?;
+        for _ in 0..200 {
+            session.advance(Controls::default(), 0.1)?;
+        }
+        session.stop_blinking();
+        session.draw(&mut frame, 0.0);
+        picture(&format!("remains-{kind}"), &frame)?;
+        anyhow::Ok(frame.pixels.clone())
+    };
+    // Nothing is left of the one that flies.
+    let empty = after(crate::robot::SMALLEST)?;
+    for kind in 0..crate::robot::KINDS.len() {
+        let is_empty = after(kind)? == empty;
+        ensure!(is_empty == [2, 3].contains(&kind), "{kind} leaves nothing: {is_empty}");
     }
     Ok(())
 }
@@ -765,7 +928,7 @@ fn robots_speak() -> Result<()> {
     let campaign = &mut voyage.state.campaign;
     let ship = *campaign.flight.ships.keys().next().context("no ships")?;
     let mut stay = campaign.board(ship).context("no ship")?;
-    (stay.world, stay.robots) = ("LAB1".to_owned(), 50);
+    (stay.world, stay.robots) = ("LAB1".to_owned(), Robots::guards(50));
     voyage.go_aboard(&mut session, stay)?;
     voyage.films.stop();
     // Where one lands nobody is.
@@ -865,8 +1028,11 @@ fn pilots_are_seen_when_they_speak() -> Result<()> {
         }
         voyage.draw_space(&mut frame);
         picture(&format!("face-{clan}"), &frame)?;
-        let display = 330 * 640 + 470..330 * 640 + 610;
-        ensure!(frame.pixels[display.clone()] != before[display], "no face of clan {clan}");
+        let changes = |row: usize| {
+            let display = row * 640 + 30..row * 640 + 170;
+            frame.pixels[display.clone()] != before[display]
+        };
+        ensure!((320..450).any(changes), "no face of clan {clan}");
     }
     Ok(())
 }
@@ -1059,6 +1225,10 @@ fn walking_into_the_cockpit_leads_back_to_space() -> Result<()> {
         ensure!(session.game.player.health == 20, "healed at the door");
         voyage.advance(&mut session, &HashSet::new(), 0.04)?;
         ensure!(!voyage.is_in_space(), "one begins outside of the cockpit");
+        for _ in 0..25 {
+            session.advance(Controls { ahead: 1.0, ..Controls::default() }, 0.04)?;
+        }
+        ensure!(!session.is_in_cockpit(), "the first steps lead back into space");
         session.turn(PI - session.camera.yaw, -session.camera.pitch);
         session.draw(&mut frame, 0.0);
         picture(&format!("cockpit-door-{i}"), &frame)?;
@@ -1083,7 +1253,7 @@ fn rooms_are_dangerous_and_walls_heal() -> Result<()> {
     let library = Library::open(&game)?;
     let (mut dangers, mut healers) = (Vec::new(), Vec::new());
     for name in library.level_names() {
-        let (scene, _) = library.load(&name)?;
+        let (scene, _) = library.load(&name, None)?;
         dangers.extend(scene.rooms.iter().filter_map(|room| room.danger));
         healers.extend(scene.healers.iter().map(|&place| (name.clone(), place)));
         for (corners, room) in &scene.grounds {
@@ -1117,7 +1287,8 @@ fn rooms_are_dangerous_and_walls_heal() -> Result<()> {
 #[test]
 #[ignore = "needs an original installation in PARKAN"]
 fn the_cockpit_is_clicked() -> Result<()> {
-    use crate::cockpit::Page;
+    use crate::display::Side;
+    use crate::pages::Page;
 
     let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
     let mut session = Session::open(&game, "LAB1")?;
@@ -1125,7 +1296,7 @@ fn the_cockpit_is_clicked() -> Result<()> {
     let mut frame = Frame::new(960, 720);
     ensure!(!voyage.is_pointing());
     voyage.click_right();
-    ensure!(voyage.is_pointing() && voyage.displays.page == Page::Menu);
+    ensure!(voyage.is_pointing() && voyage.displays.pages() == [Page::Menu; 2]);
     for (i, at) in [[88, 395], [88, 350], [150, 350], [330, 15], [55, 275]].into_iter().enumerate()
     {
         voyage.point(at);
@@ -1143,9 +1314,9 @@ fn the_cockpit_is_clicked() -> Result<()> {
     click(&mut voyage, [20, 295])?;
     ensure!(voyage.state.campaign.flight.player.throttle == 0);
     click(&mut voyage, [88, 350])?;
-    ensure!(voyage.displays.page == Page::Hold(0));
+    ensure!(voyage.displays.page(Side::Left) == Page::Hold);
     voyage.click_right();
-    ensure!(voyage.displays.page == Page::Menu, "no way back to the menu");
+    ensure!(voyage.displays.page(Side::Left) == Page::Menu, "no way back to the menu");
     click(&mut voyage, [150, 350])?;
     ensure!(voyage.has_page(), "no star map");
     voyage.press(&mut session, KeyCode::Escape)?;
@@ -1170,5 +1341,62 @@ fn the_cockpit_is_clicked() -> Result<()> {
     voyage.point([320, 180]);
     voyage.click(&mut session)?;
     ensure!(!voyage.is_pointing(), "the mouse does not steer again");
+    Ok(())
+}
+
+/// The first ship of the story mostly holds out against the pirates until they
+/// leave. Nothing protects it in the original, so that it may be lost.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn the_first_transport_holds_out() -> Result<()> {
+    use parkan_space::campaign::Campaign;
+    use parkan_space::player::Controls;
+
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let scenes = crate::voyage::read_scenes(&game)?;
+    let mut lost = Vec::new();
+    for seed in 0..200 {
+        let mut campaign = Campaign::new(seed, scenes.clone());
+        let mut fly = |seconds: u64| {
+            for _ in 0..seconds * parkan_space::flight::TICKS_PER_SECOND {
+                campaign.advance(&Controls::default());
+            }
+            campaign.contact.as_ref().map(|contact| contact.ship)
+        };
+        let transport = fly(9).context("nobody calls")?;
+        fly(51);
+        match campaign.flight.ships.get(&transport) {
+            Some(ship) => println!("{seed}: class {} hull {}", ship.class, ship.hull),
+            None => lost.push(seed),
+        }
+    }
+    println!("lost: {lost:?}");
+    ensure!(lost.len() <= 10, "{} of 200 lost: {lost:?}", lost.len());
+    Ok(())
+}
+
+/// Whatever a planet lacks, its secrets are where one can get to, and what is
+/// closed shows it.
+#[test]
+#[ignore = "needs an original installation in PARKAN"]
+fn mines_and_plants_are_as_large_as_those_of_the_planet() -> Result<()> {
+    let game = PathBuf::from(env::var_os("PARKAN").context("PARKAN is not set")?);
+    let library = Library::open(&game)?;
+    for name in library.world_names() {
+        let world = library.world(&name)?.context("no world")?;
+        let extent = |shafts, shops| library.survey(&world, Some(Works { shafts, shops }));
+        let (none, some, all) = (extent(0, 0)?, extent(2, 1)?, library.survey(&world, None)?);
+        println!("{name}: {none:?} {some:?} {all:?}");
+        ensure!(all.levels == world.zones.len(), "{name}: only {} levels", all.levels);
+        ensure!(none.with_secrets > 0 || all.with_secrets == 0, "{name}: no secrets");
+        ensure!(none.with_screens > 0 || all.with_screens == 0, "{name}: no computer");
+        ensure!(none.with_robots > 0 || all.with_robots == 0, "{name}: no place for robots");
+        if name.starts_with("LAB") {
+            ensure!(none.levels < some.levels && some.levels < all.levels, "{name}: {some:?}");
+        }
+        for zone in &world.zones {
+            library.load(&zone.level, Some(Works { shafts: 0, shops: 0 }))?;
+        }
+    }
     Ok(())
 }

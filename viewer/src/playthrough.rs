@@ -8,15 +8,18 @@ use anyhow::{Context, Result, bail, ensure};
 use parkan_formats::starmap::StarMap;
 use parkan_space::campaign::{Campaign, KEY, LARGE_JUMPER, SMALL_JUMPER};
 use parkan_space::contact::Offer;
+use parkan_space::economy::CORPSE;
 use parkan_space::flight::{BodyKind, Event, FUEL, Owner, Role, ShipId, Target};
 use parkan_space::player::{Controls, WHOLE};
 use parkan_space::vector::Frame;
-use parkan_space::visit::{Deeds, Secret, Stay};
+use parkan_space::visit::{Deeds, Robots, Secret, Stay};
 use std::path::PathBuf;
 use std::{env, fs};
 
 const PARTS: [usize; 3] = [15, 18, 20];
 const TANK: u32 = 15_000;
+/// Enough for most ways between two stars.
+const RETURN: u32 = 5000;
 
 struct Player {
     campaign: Campaign,
@@ -102,9 +105,18 @@ impl Player {
     /// Beats everybody and takes everything.
     fn conquer(&mut self, stay: &Stay) {
         let relation = self.campaign.flight.relations[usize::from(stay.clan)];
-        let relation = if stay.robots > 0 && !stay.own { relation.min(0) - 20 } else { relation };
-        let taken = stay.finds.clone();
-        let deeds = Deeds { broken: stay.robots, cleared: true, relation, taken };
+        let relation = if stay.robots != Robots::default() && !stay.own {
+            relation.min(0) - 20
+        } else {
+            relation
+        };
+        let (broken, mut taken) = (stay.robots.all(), stay.finds.clone());
+        // With what is left of the robots.
+        match taken.iter_mut().find(|(item, _)| *item == CORPSE) {
+            Some((_, count)) => *count += broken,
+            None => taken.push((CORPSE, broken)),
+        }
+        let deeds = Deeds { broken: stay.robots, remains: broken, cleared: true, relation, taken };
         self.campaign.leave(stay, &deeds);
         self.landings += 1;
         self.note(format!("took {:?} from {:?} {}", stay.finds, stay.place, stay.world));
@@ -188,11 +200,15 @@ impl Player {
 
     /// Goes there, over colonies with fuel if it is too far.
     fn travel(&mut self, system: usize) -> Result<()> {
-        for _ in 0..60 {
+        // Nobody sells fuel at a star without planets.
+        let is_dry = self.campaign.map.systems[system].planets.is_empty();
+        for step in 0..60 {
             if self.campaign.fuel() < TANK {
                 self.refuel();
             }
-            if system == self.campaign.flight.system || self.jump(system) {
+            let cost = self.campaign.can_jump(system).unwrap_or(0);
+            let is_ready = !is_dry || step > 10 || self.campaign.fuel() >= cost + RETURN;
+            if system == self.campaign.flight.system || is_ready && self.jump(system) {
                 return Ok(());
             }
             let count = self.campaign.map.systems.len();

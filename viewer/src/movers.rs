@@ -65,6 +65,19 @@ impl Mover {
         Self { center, open: 0.0, moving: false, lift, gate }
     }
 
+    #[cfg(test)]
+    pub fn is_door(&self) -> bool {
+        self.lift.is_none()
+    }
+
+    /// The upper and lower end of a lift for those in its shaft.
+    #[cfg(test)]
+    pub fn stops(&self, place: Point) -> Option<[f32; 2]> {
+        let lift = self.lift.as_ref()?;
+        let inside = (0..2).all(|i| (place[i] - self.center[i]).abs() < lift.half_size[i]);
+        inside.then_some([lift.high, lift.low])
+    }
+
     /// Reacts to a player whose feet are at a place, and to robots, who open
     /// doors but do not leave the level or use lifts. Returns the sound it makes.
     pub fn update(&mut self, feet: Point, robots: &[Point], seconds: f32) -> Option<usize> {

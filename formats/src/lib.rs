@@ -3,6 +3,7 @@
 //! See `docs/formats.md` for the layouts.
 
 pub mod archive;
+pub mod cursor;
 pub mod dialogue;
 pub mod film;
 pub mod font;

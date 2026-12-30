@@ -6,7 +6,9 @@ use crate::galaxy::{EMPTY, PARKAN};
 use crate::pilot;
 use crate::player::{Controls, FAILING, Player, system};
 use crate::random::Random;
-use crate::vector::{Frame, Vector, add, distance, length, passes, scale, subtract, turn, unit};
+use crate::vector::{
+    Frame, Vector, across_corners, add, distance, length, passes, scale, subtract, turn, unit,
+};
 use parkan_formats::starmap::StarMap;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -91,6 +93,8 @@ pub enum Maneuver {
     Orbit,
     /// Back to the player.
     Return,
+    /// On the course it has, whatever happens.
+    Straight,
 }
 
 /// Bits of what is broken in a ship.
@@ -109,6 +113,9 @@ pub struct Ship {
     pub clan: u8,
     pub role: Role,
     pub attacking: bool,
+    /// Whether it came for a meeting.
+    #[serde(default)]
+    pub is_from_meeting: bool,
     pub position: Vector,
     pub frame: Frame,
     pub speed: i32,
@@ -336,6 +343,7 @@ impl Flight {
             clan,
             role,
             attacking: false,
+            is_from_meeting: false,
             position: add(near, offset),
             frame: Frame::default(),
             speed: if role == Role::Guard { 0 } else { class_data.cruise },
@@ -363,6 +371,14 @@ impl Flight {
             .filter(|&i| i != home && matches!(self.bodies[i].kind, BodyKind::Planet(_)))
             .collect();
         (!others.is_empty()).then(|| others[self.random.below(others.len())])
+    }
+
+    /// The planet or moon that the player chose last.
+    pub fn shown_body(&self) -> Option<usize> {
+        match self.player.target {
+            Some(Target::Body(body)) => Some(body),
+            _ => self.player.planet,
+        }
     }
 
     pub fn place(&self, target: Target) -> Option<Vector> {
@@ -449,8 +465,22 @@ impl Flight {
             target.take_if(|target| Some(*target) == gone);
         }
         let relations = self.relations;
+        // In a meeting, they go on with the others (`433850`).
+        let next = |pirates: bool| {
+            let mut others = self
+                .ships
+                .iter()
+                .filter(|(_, ship)| ship.is_from_meeting && pirates == (ship.role == Role::Pirate));
+            others.next().map(|(&id, _)| Target::Ship(id))
+        };
+        let (pirate, victim) = (next(true), next(false));
         for ship in self.ships.values_mut().filter(|ship| ship.target == gone) {
-            pilot::lose_target(ship, relations[usize::from(ship.clan)] < HATE);
+            let next = if ship.role == Role::Pirate { victim } else { pirate };
+            if ship.attacking && ship.role != Role::Drone && next.is_some() {
+                ship.target = next;
+            } else {
+                pilot::lose_target(ship, relations[usize::from(ship.clan)] < HATE);
+            }
         }
         for missile in self.missiles.iter_mut().filter(|missile| missile.target == gone) {
             missile.target = None;
@@ -483,11 +513,19 @@ impl Flight {
         }
     }
 
-    /// The first ship on a way, if it is not whoever shot.
+    /// The first ship on a way, if it is not whoever shot. Shots of ships reach
+    /// farther than those of the player, but only where they are after each
+    /// tick (`42ce46`).
     fn struck(&self, owner: Owner, from: Vector, step: Vector) -> Option<ShipId> {
         let hits = self.ships.iter().filter(|&(&id, ship)| {
             let size = CLASSES[ship.class].size;
-            owner != Owner::Ship(id) && passes(from, step, ship.position) < size * 0.6
+            match owner {
+                Owner::Player => passes(from, step, ship.position) < size * 0.6,
+                Owner::Ship(owner) => {
+                    let way = subtract(add(from, step), ship.position);
+                    owner != id && across_corners(way) < size * 1.5
+                }
+            }
         });
         hits.map(|(&id, ship)| (id, distance(from, ship.position)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -571,6 +609,13 @@ impl Flight {
 
     /// Something hits a ship. Whoever shot makes an enemy.
     pub fn hurt_ship(&mut self, id: ShipId, power: i32, by: Option<Owner>) {
+        // Those who are aimed at shoot back (`42d16c`), others do not mind.
+        let is_aimed_at = by.is_some_and(|by| match by {
+            Owner::Ship(shooter) => {
+                self.ships.get(&shooter).is_some_and(|ship| ship.target == Some(Target::Ship(id)))
+            }
+            Owner::Player => false,
+        });
         let Some(ship) = self.ships.get_mut(&id) else { return };
         ship.hull -= power;
         match by {
@@ -583,8 +628,12 @@ impl Flight {
                 }
                 self.events.push(Event::Protest(id));
             }
-            Some(Owner::Ship(shooter)) if ship.target == Some(Target::Ship(shooter)) => {
+            Some(Owner::Ship(shooter)) if is_aimed_at => {
                 ship.attacking = true;
+                ship.target = Some(Target::Ship(shooter));
+                if ship.speed == 0 {
+                    ship.speed = CLASSES[ship.class].cruise;
+                }
             }
             _ => {}
         }
@@ -788,6 +837,7 @@ impl Flight {
             clan: PARKAN,
             role: Role::Drone,
             attacking: self.player.target.is_some(),
+            is_from_meeting: false,
             position: add(self.player.position, scale(frame.down, 60.0)),
             frame,
             speed: CLASSES[class].cruise,

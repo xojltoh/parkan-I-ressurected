@@ -28,6 +28,7 @@ fn duel(class: usize, role: Role, away: f64) -> (StarMap, Flight) {
         clan: PIRATES,
         role,
         attacking: true,
+        is_from_meeting: false,
         position: add(flight.player.position, [0.0, 0.0, away]),
         frame: Frame::default().facing([0.0, 0.0, -1.0]),
         speed: 5,
@@ -351,4 +352,43 @@ fn the_autopilot_keeps_its_course() {
     }
     let after = distance(flight.player.position, place(&flight, planet));
     assert!(after < before, "{before} {after}");
+}
+
+#[test]
+fn without_other_ships_the_target_stays() {
+    let (_, mut flight) = start(3);
+    flight.ships.clear();
+    flight.player.target = Some(Target::Body(1));
+    for choice in [Choice::Next, Choice::Previous] {
+        assert!(!flight.choose_target(choice));
+        assert_eq!(flight.player.target, Some(Target::Body(1)));
+    }
+}
+
+#[test]
+fn ships_that_are_attacked_shoot_back() {
+    let (mut map, mut flight) = duel(8, Role::Guard, 1500.0);
+    flight.player.position = [-3e6; 3];
+    let pirate = *flight.ships.keys().next().unwrap();
+    let place = flight.ships[&pirate].position;
+    let victim = Ship {
+        class: 7,
+        clan: 3,
+        role: Role::Transport,
+        attacking: false,
+        position: add(place, [0.0, 0.0, -1500.0]),
+        hull: CLASSES[7].hull,
+        target: None,
+        ..flight.ships[&pirate].clone()
+    };
+    let victim = flight.add_ship(victim);
+    flight.ships.get_mut(&pirate).unwrap().target = Some(Target::Ship(victim));
+    let hull = flight.ships[&pirate].hull;
+    for _ in 0..20 {
+        run(&mut map, &mut flight, Controls::default(), 25);
+        if flight.ships.get(&pirate).is_none_or(|ship| ship.hull < hull) {
+            return;
+        }
+    }
+    panic!("the pirate has all of its hull");
 }

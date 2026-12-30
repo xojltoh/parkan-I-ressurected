@@ -4,13 +4,14 @@
 mod computer;
 mod mouse;
 
-use crate::cockpit::{self, Cockpit, Displays, clock};
+use crate::cockpit::{Cockpit, clock};
 use crate::controls::Signs;
-use crate::face::{Faces, Speaker};
+use crate::face::Speaker;
 use crate::film::Projector;
 use crate::game::Tone;
 use crate::hud::{GREEN, WHITE, centered, font, text};
 use crate::library::{find_file, is_russian, open_archive};
+use crate::pages::{self, Displays};
 use crate::render::Frame;
 use crate::russian::shown;
 use crate::session::{Session, seed};
@@ -24,7 +25,7 @@ use parkan_formats::font::Font;
 use parkan_formats::scenario;
 use parkan_formats::starmap::StarMap;
 use parkan_space::campaign::{Campaign, NoJump};
-use parkan_space::flight::{Event, ITEMS, ShipId, Target};
+use parkan_space::flight::{Event, FUEL, ITEMS, ShipId, Target};
 use parkan_space::names;
 use parkan_space::player::{Choice, Controls, Player, Shares};
 use parkan_space::vector::{Vector, distance};
@@ -68,17 +69,18 @@ const THE_END: &str = "THE SHIELD OF ARGUS IS DOWN. THE FLEET OF THE EMPIRE ENTE
 /// The computer warns of systems in this state.
 const POOR: i32 = 4;
 
-pub const HELP: [&str; 18] = [
+pub const HELP: [&str; 19] = [
     "MOUSE, 4 6 8 2: TURN     PAGE UP, HOME: ROLL",
     "+ -: SPEED     X, *: BOOST     SPACE: FIRE",
     "ENTER: MISSILE     W: OTHER MISSILE     SHIFT: MINE",
     "I, O: DRONE OUT, BACK",
-    "LEFT, RIGHT, TAB: TARGET SHIP     V: PLANET     A: AUTOPILOT",
+    "LEFT, RIGHT, CTRL: TARGET SHIP     V: PLANET     A: AUTOPILOT",
     "D, /: DOCK     TO LAND, FLY INTO A PLANET SLOWLY",
     "C: PAY WHAT THE SHIP ASKS",
     "N: NOTES     M: STAR MAP     BACKSPACE: LOOK BACK",
-    "RIGHT BUTTON: FREE THE MOUSE FOR THE COCKPIT     F2: ONLY SPACE",
-    "F1: DISPLAY    F5, F9: SAVE, LOAD     K: MUSIC",
+    "RIGHT BUTTON: FREE THE MOUSE FOR THE COCKPIT     F10: ONLY SPACE",
+    "TAB: OTHER DISPLAY     F1 PILOT  F2 HOLD  F3 STARS  F4 PLANET",
+    "F5 DAMAGE  F6 TARGET  F7 MENU     F8, F9: SAVE, LOAD     K: MUSIC",
     "ENERGY: 0 ALL  S SHIELD  G GUN  B BOTH  E ENGINE",
     "F SHIELD+ENGINE  H GUN+RADAR  P RADAR+ENGINE  R RADAR",
     "",
@@ -170,7 +172,6 @@ pub struct Voyage {
     scenes: Vec<Vec<scenario::Event>>,
     sky: Sky,
     cockpit: Cockpit,
-    faces: Faces,
     speaker: Option<Speaker>,
     stars: Stars,
     /// Seconds since the last jump, as long as its flash is seen.
@@ -223,7 +224,6 @@ impl Voyage {
             small: font(&open_archive(folder, "TOOLS.LIB")?, "SMALL.NFT")?,
             large: font(&session.library.system, "MEDIUM.NFT")?,
             page: None,
-            faces: Faces::open(folder)?,
             speaker: None,
             stars,
             flash: None,
@@ -372,8 +372,83 @@ impl Voyage {
             self.sky.follow(&self.state.campaign.flight);
             self.cockpit.follow(&self.state.campaign.flight);
             self.follow_events(session)?;
+            self.advance_displays();
         }
         Ok(())
+    }
+
+    fn advance_displays(&mut self) {
+        self.displays.pointer = self.pointer.filter(|_| self.is_pointing());
+        let flight = &self.state.campaign.flight;
+        let has_pilot = self.speaker.is_some();
+        let has_ship = matches!(flight.player.target, Some(Target::Ship(id)) if flight.ships.contains_key(&id));
+        self.displays.advance(|page| match page {
+            pages::Page::Menu | pages::Page::Damage => true,
+            pages::Page::Connection => has_pilot,
+            pages::Page::Hold => flight.player.items.iter().any(|&count| count > 0),
+            pages::Page::Planet => flight.shown_body().is_some(),
+            pages::Page::Tracking => has_ship,
+        });
+    }
+
+    /// Shows a page on the active display. Asked for again, the things aboard
+    /// and planets follow each other.
+    fn show(&mut self, page: pages::Page) {
+        let campaign = &mut self.state.campaign;
+        if self.displays.page(self.displays.active) == page {
+            if matches!(page, pages::Page::Hold | pages::Page::Planet) {
+                self.turn_page(true);
+            }
+            return;
+        }
+        if page == pages::Page::Hold {
+            self.displays.show_hold(&campaign.flight.player);
+        } else {
+            self.displays.show(self.displays.active, page);
+        }
+        if page == pages::Page::Planet && campaign.flight.shown_body().is_none() {
+            campaign.choose_planet(true);
+        }
+        let sound = if page == pages::Page::Menu { "F7.WAV" } else { "BUTTON.WAV" };
+        self.sounds.push((sound, 0.5));
+    }
+
+    fn turn_page(&mut self, is_forward: bool) {
+        let campaign = &mut self.state.campaign;
+        if self.displays.page(self.displays.active) == pages::Page::Planet {
+            campaign.choose_planet(is_forward);
+        } else {
+            self.displays.turn(&campaign.flight.player, is_forward);
+        }
+        self.sounds.push(("SWITCH.WAV", 0.6));
+    }
+
+    /// Whether another ship asks for fuel, which is aboard.
+    fn may_send(&self) -> bool {
+        let campaign = &self.state.campaign;
+        let offer = campaign.contact.as_ref().and_then(|contact| contact.offer);
+        let fuel = i64::from(campaign.flight.player.items[FUEL]);
+        self.speaker.is_some() && offer.is_some_and(|(_, price)| fuel >= i64::from(price))
+    }
+
+    /// Ships in reach follow each other, and planets if there are none.
+    fn choose_target(&mut self, choice: Choice) {
+        let campaign = &mut self.state.campaign;
+        let before = campaign.flight.player.target;
+        if campaign.choose_target(choice) {
+            self.displays.offer(pages::Page::Tracking);
+            if before == campaign.flight.player.target {
+                self.say("NO OTHER SHIP NEARBY");
+                return;
+            }
+        } else if campaign.flight.player.autopilot || choice == Choice::Ahead {
+            self.say("NO SHIPS NEARBY");
+            return;
+        } else {
+            campaign.choose_planet(choice == Choice::Next);
+            self.displays.offer(pages::Page::Planet);
+        }
+        self.sounds.push(("MARK.WAV", 0.6));
     }
 
     /// Shows the pilot of the target, and the ship on the other display.
@@ -385,18 +460,26 @@ impl Voyage {
                 && campaign.flight.ships.contains_key(&contact.ship)
         });
         let Some(contact) = caller else {
-            if self.speaker.take().is_some() && self.displays.page == cockpit::Page::Target {
-                self.displays.page = cockpit::Page::default();
-            }
-            self.heard = None;
+            (self.speaker, self.heard) = (None, None);
             return;
         };
         let heard = Some((contact.ship, contact.text.clone()));
         if heard != self.heard {
+            let is_new = self.heard.as_ref().is_none_or(|(ship, _)| *ship != contact.ship);
             self.heard = heard;
             let clan = campaign.flight.ships[&contact.ship].clan;
             self.speaker = Some(Speaker::new(clan, contact.mood, self.speaker.as_ref()));
-            self.displays.page = cockpit::Page::Target;
+            if is_new {
+                self.displays.connect();
+            } else {
+                self.displays.offer(pages::Page::Connection);
+            }
+            // What is asked for is fuel.
+            if contact.offer.is_some() {
+                self.displays.item = FUEL;
+                self.displays.offer(pages::Page::Hold);
+            }
+            self.displays.offer(pages::Page::Tracking);
             let sound = DIALOGS[usize::from(clan).min(DIALOGS.len() - 1)];
             self.sounds.push((sound, 0.4));
         }
@@ -577,7 +660,8 @@ impl Voyage {
             }
             KeyCode::KeyW => {
                 player.missile = 1 - player.missile.min(1);
-                self.displays.page = cockpit::Page::Hold(player.missile);
+                self.displays.item = player.missile;
+                self.displays.offer(pages::Page::Hold);
             }
             KeyCode::ShiftLeft | KeyCode::ShiftRight => self.pressed.mine = true,
             KeyCode::KeyD | KeyCode::Slash | KeyCode::NumpadDivide => self.pressed.dock = true,
@@ -598,30 +682,28 @@ impl Voyage {
                 let is_back = self.displays.signs.looks_back;
                 self.sounds.push(if is_back { voice::LOOKS_BACK } else { voice::LOOKS_AHEAD });
             }
-            KeyCode::F2 => self.displays.is_open = !self.displays.is_open,
-            KeyCode::F1 => {
-                self.displays.page = self.displays.page.next(&campaign.flight.player);
+            KeyCode::F10 => self.displays.is_open = !self.displays.is_open,
+            KeyCode::Tab => self.displays.active = self.displays.active.other(),
+            KeyCode::F1 => self.show(pages::Page::Connection),
+            KeyCode::F2 => self.show(pages::Page::Hold),
+            KeyCode::F4 => self.show(pages::Page::Planet),
+            KeyCode::F5 => self.show(pages::Page::Damage),
+            KeyCode::F6 => self.show(pages::Page::Tracking),
+            KeyCode::F7 => self.show(pages::Page::Menu),
+            KeyCode::ControlLeft => self.choose_target(Choice::Ahead),
+            KeyCode::KeyZ | KeyCode::ArrowRight => self.choose_target(Choice::Next),
+            KeyCode::ArrowLeft => self.choose_target(Choice::Previous),
+            KeyCode::KeyV => {
+                campaign.choose_planet(true);
+                self.displays.offer(pages::Page::Planet);
             }
-            KeyCode::Tab
-            | KeyCode::ControlLeft
-            | KeyCode::KeyZ
-            | KeyCode::ArrowRight
-            | KeyCode::ArrowLeft => {
-                campaign.choose_target(match key {
-                    KeyCode::KeyZ | KeyCode::ArrowRight => Choice::Next,
-                    KeyCode::ArrowLeft => Choice::Previous,
-                    _ => Choice::Ahead,
-                });
-                self.sounds.push(("MARK.WAV", 0.6));
-            }
-            KeyCode::KeyV => campaign.choose_planet(),
             KeyCode::KeyC => {
                 let paid = campaign.accept();
                 if !paid {
                     self.say("NOTHING TO PAY, OR NOT ENOUGH FUEL");
                 }
             }
-            KeyCode::KeyM => self.page = Some(Page::Chart(Chart::new(campaign))),
+            KeyCode::KeyM | KeyCode::F3 => self.page = Some(Page::Chart(Chart::new(campaign))),
             KeyCode::KeyN => self.page = Some(Page::Notes),
             _ => return false,
         }
@@ -646,7 +728,7 @@ impl Voyage {
     fn press_in_page(&mut self, session: &mut Session, key: KeyCode) -> Result<()> {
         if let Some(Page::Chart(chart)) = &mut self.page {
             match key {
-                KeyCode::Escape | KeyCode::KeyM => self.page = None,
+                KeyCode::Escape | KeyCode::KeyM | KeyCode::F3 => self.page = None,
                 KeyCode::Enter => {
                     let system = chart.cursor;
                     return self.jump(system);
@@ -695,12 +777,10 @@ impl Voyage {
         self.films.draw(frame);
         if self.films.is_in_cockpit() {
             let campaign = &self.state.campaign;
-            let displays = Displays {
-                signs: Signs { looks_back: true, ..Signs::default() },
-                is_open: false,
-                ..self.displays
-            };
-            self.cockpit.draw(frame, &campaign.map, &campaign.flight, displays);
+            let mut displays = self.displays;
+            displays.signs = Signs { looks_back: true, ..Signs::default() };
+            displays.is_open = false;
+            self.cockpit.draw(frame, &campaign.map, &campaign.flight, &displays, None);
         }
     }
 
@@ -711,13 +791,11 @@ impl Voyage {
         if let Some(age) = self.flash {
             self.stars.flash(frame, age, self.cockpit.palette());
         }
-        self.cockpit.draw(frame, &self.state.campaign.map, flight, self.displays());
-        if let Some(speaker) = self.speaker.as_ref().filter(|_| !self.displays.is_open) {
-            self.faces.draw(frame, speaker, &self.small, self.cockpit.palette());
-        }
+        let (map, displays) = (&self.state.campaign.map, self.displays());
+        self.cockpit.draw(frame, map, flight, &displays, self.speaker.as_ref());
         let messages: Vec<_> = self.messages.iter().map(|(message, _)| message.as_str()).collect();
         self.cockpit.say(frame, &messages);
-        self.cockpit.hint(frame, self.displays());
+        self.cockpit.hint(frame, &displays);
         if self.is_over() {
             self.cockpit.dead(frame);
         }

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 const STATIONS: u8 = 23;
 const MOONS: u8 = 5;
 /// Who guards the places of the story.
-const ELITE: u32 = 25;
+const ELITE: u8 = 25;
 const PART_PRICE: u32 = 10;
 /// Fuel in one can, at least.
 const CAN: u32 = 50;
@@ -58,7 +58,11 @@ pub struct Stay {
     /// Whether nothing costs anything there, as nobody asks for fuel.
     #[serde(default)]
     pub free: bool,
-    pub robots: u32,
+    pub robots: Robots,
+    /// What of a planet's mine and plant is there. Without it, nothing is
+    /// closed.
+    #[serde(default)]
+    pub works: Option<Works>,
     /// Things that lie around, and how many of each.
     pub finds: Vec<(usize, u32)>,
     pub news: String,
@@ -69,10 +73,57 @@ pub struct Stay {
     pub secret: Option<Secret>,
 }
 
+/// Robots by where they are.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(from = "SavedRobots")]
+pub struct Robots {
+    /// These can be anywhere.
+    pub guards: u32,
+    pub miners: u32,
+    /// Those in the plant.
+    pub workers: u32,
+}
+
+/// Saved games of old have only the sum.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedRobots {
+    All(u32),
+    Groups { guards: u32, miners: u32, workers: u32 },
+}
+
+impl From<SavedRobots> for Robots {
+    fn from(saved: SavedRobots) -> Self {
+        match saved {
+            SavedRobots::All(guards) => Self::guards(guards),
+            SavedRobots::Groups { guards, miners, workers } => Self { guards, miners, workers },
+        }
+    }
+}
+
+impl Robots {
+    pub fn guards(guards: u32) -> Self {
+        Self { guards, ..Self::default() }
+    }
+
+    pub fn all(self) -> u32 {
+        self.guards.saturating_add(self.miners).saturating_add(self.workers)
+    }
+}
+
+/// How many shafts and shops a planet has. The others are closed.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Works {
+    pub shafts: u8,
+    pub shops: u8,
+}
+
 /// What the player did there.
 #[derive(Clone, Debug, Default)]
 pub struct Deeds {
-    pub broken: u32,
+    pub broken: Robots,
+    /// How many of them can be used to make others.
+    pub remains: u32,
     /// Whether no robot is left.
     pub cleared: bool,
     /// What the clan thinks of the player now.
@@ -144,17 +195,24 @@ impl Campaign {
             None => format!("LAB{}", planet.picture % STATIONS + 1),
         };
         let own = planet.clan == PARKAN;
-        let workers = u32::from(planet.mine_robots) + u32::from(planet.plant_robots);
-        // Everybody has two guards for a worker.
-        let robots = match secret {
-            Some(_) => ELITE,
-            None if planet.clan < 6 => workers * 3,
-            None if own => workers,
-            None => workers + u32::from(planet.defenders),
+        let workers = planet.mine_robots.saturating_add(planet.plant_robots);
+        // Everybody has two guards for a worker (`41776b`).
+        planet.defenders = match (secret, planet.clan) {
+            (Some(_), _) => ELITE,
+            (None, 0..=5 | PARKAN) => workers.saturating_mul(2),
+            _ => planet.defenders,
         };
+        let robots = Robots {
+            guards: planet.defenders.into(),
+            miners: planet.mine_robots.into(),
+            workers: planet.plant_robots.into(),
+        };
+        let works = Some(Works { shafts: planet.mine, shops: planet.plant });
+        let is_settled = planet.mine > 0 || planet.plant > 0;
         let clan = match secret {
             Some(Secret::Hegemount | Secret::Shield) => 2,
-            _ if planet.clan < 9 && workers > 0 => planet.clan,
+            Some(Secret::Teleport) => planet.garrison,
+            _ if planet.clan < 9 && is_settled => planet.clan,
             _ => planet.garrison,
         };
         if matches!(secret, Some(Secret::Hegemount | Secret::Shield)) {
@@ -186,18 +244,15 @@ impl Campaign {
             (prices, pays) = ([0; ITEMS], [0; ITEMS]);
         }
         let store = &self.stores[number];
-        let mut finds: Vec<_> = (FIRST_RARE..ITEMS)
-            .map(|item| (item, store.count(item)))
-            .filter(|&(_, count)| count > 0)
-            .collect();
-        if !own {
-            let loose = store.count(FUEL) / LOOSE;
-            finds.extend(
-                [(CORPSE, store.count(CORPSE)), (FUEL, loose)]
-                    .into_iter()
-                    .filter(|&(_, count)| count > 0),
-            );
-        }
+        // Rockets and drones are locked away, and all but some of the fuel, but
+        // not from the player's own clan (`417861`).
+        let loose = |item: usize| match item {
+            FUEL if own => store.count(FUEL),
+            FUEL => store.count(FUEL) / LOOSE,
+            _ => store.count(item),
+        };
+        let finds = (EMBRYO..ITEMS).map(|item| (item, loose(item)));
+        let finds = finds.filter(|&(_, count)| count > 0).collect();
         let news = self.headline(number);
         let mission = if secret.is_none() { self.offer_mission(body, number) } else { None };
         Stay {
@@ -207,6 +262,7 @@ impl Campaign {
             own,
             free,
             robots,
+            works,
             finds,
             news,
             prices,
@@ -219,14 +275,19 @@ impl Campaign {
     /// The planet under siege belongs to the player when its guards are beaten
     /// (`416652`).
     fn free_planet(&mut self, body: usize, number: usize) {
+        let has_guards = self.has_guards(body);
         let planet = &mut self.map.planets[number];
-        let is_guarded = planet.guards >= 1.0
-            || self.flight.ships.values().any(|ship| ship.role == Role::Guard && ship.home == body);
+        let is_guarded = planet.guards >= 1.0 || has_guards;
         if self.story.besieged == Some(number) && planet.clan != PARKAN && !is_guarded {
             (planet.clan, planet.garrison) = (PARKAN, PARKAN);
             self.flight.events.push(Event::Won);
             self.say("THE SIEGE IS OVER. THE PLANET BELONGS TO THE CLAN OF PARKAN NOW.");
         }
+    }
+
+    /// Whether ships still guard a planet. An orbiter is none of them.
+    fn has_guards(&self, body: usize) -> bool {
+        self.flight.ships.values().any(|ship| ship.role == Role::Guard && ship.home == body)
     }
 
     fn land_on_moon(&mut self, body: usize, number: usize) -> Stay {
@@ -254,7 +315,8 @@ impl Campaign {
             clan: crate::flight::PIRATES,
             own: false,
             free: false,
-            robots,
+            robots: Robots::guards(robots),
+            works: None,
             finds: if fuel > 0 { vec![(FUEL, fuel)] } else { Vec::new() },
             news: format!("FUEL OF THE PLANETS. {}.", known.join("; ")),
             prices: [0; ITEMS],
@@ -330,7 +392,8 @@ impl Campaign {
             clan: ship.clan.min(8),
             own: is_free(ship.clan),
             free: is_free(ship.clan),
-            robots,
+            robots: Robots::guards(robots),
+            works: None,
             finds,
             news,
             prices: [0; ITEMS],
@@ -348,7 +411,8 @@ impl Campaign {
             clan: PARKAN,
             own: true,
             free: true,
-            robots: 0,
+            robots: Robots::default(),
+            works: None,
             finds: Vec::new(),
             news: self.services(),
             prices: [0; ITEMS],
@@ -365,7 +429,24 @@ impl Campaign {
         if let Some(relation) = relation.filter(|_| !stay.own) {
             *relation = deeds.relation;
         }
+        // The remains of robots belong to the place, until they are taken.
+        match stay.place {
+            Place::Planet(_, planet) => {
+                self.stores[planet].stock[CORPSE] += economy::small(deeds.remains);
+            }
+            Place::Ship(id) => {
+                if let Some(ship) = self.flight.ships.get_mut(&id) {
+                    ship.cargo[CORPSE] += deeds.remains;
+                }
+            }
+            Place::Moon(..) | Place::Parkan => {}
+        }
         for &(item, count) in &deeds.taken {
+            // Some of it may have been bought at the computer before.
+            let count = match stay.place {
+                Place::Planet(_, planet) => count.min(self.stores[planet].count(item)),
+                _ => count,
+            };
             if let Some(items) = self.flight.player.items.get_mut(item) {
                 *items += count;
             }
@@ -377,7 +458,7 @@ impl Campaign {
             }
             Place::Moon(body, moon) => {
                 let moon = &mut self.map.satellites[moon];
-                let broken = i32::try_from(deeds.broken).unwrap_or(i32::MAX);
+                let broken = i32::try_from(deeds.broken.all()).unwrap_or(i32::MAX);
                 moon.pirates = if deeds.cleared { 0 } else { (moon.pirates - broken).max(0) };
                 for &(item, count) in &deeds.taken {
                     if item == FUEL {
@@ -394,10 +475,9 @@ impl Campaign {
                     let broken = if deeds.cleared {
                         ship.cargo[EMBRYO]
                     } else {
-                        deeds.broken.min(ship.cargo[EMBRYO])
+                        deeds.broken.all().min(ship.cargo[EMBRYO])
                     };
                     ship.cargo[EMBRYO] -= broken;
-                    ship.cargo[CORPSE] += broken;
                     if ship.cargo[EMBRYO] == 0 {
                         ship.damage |= damage::CREW;
                     }
@@ -410,6 +490,10 @@ impl Campaign {
     }
 
     fn leave_planet(&mut self, stay: &Stay, deeds: &Deeds, number: usize) {
+        let has_guards = match stay.place {
+            Place::Planet(body, _) => self.has_guards(body),
+            _ => false,
+        };
         let (planet, store) = (&mut self.map.planets[number], &mut self.stores[number]);
         for &(item, count) in &deeds.taken {
             store.stock[item] = (store.stock[item] - economy::small(count)).max(0.0);
@@ -417,24 +501,14 @@ impl Campaign {
                 store.stolen = true;
             }
         }
-        // Guards fall first, two of three.
-        let workers = u32::from(planet.mine_robots) + u32::from(planet.plant_robots);
-        let guards = stay.robots.saturating_sub(workers);
-        let mut lost = deeds.broken.saturating_sub(guards).min(workers);
-        if deeds.cleared && !stay.own {
-            lost = workers;
-        }
-        let lost_guards = u8::try_from(deeds.broken.min(guards)).unwrap_or(u8::MAX);
-        planet.defenders =
-            if deeds.cleared { 0 } else { planet.defenders.saturating_sub(lost_guards) };
-        store.stock[CORPSE] += economy::small(lost);
-        let mut dismiss = |robots: &mut u8| {
-            let gone = u8::try_from(lost).unwrap_or(u8::MAX).min(*robots);
-            *robots -= gone;
-            lost -= u32::from(gone);
+        let lose = |robots: &mut u8, broken: u32| {
+            let is_empty = deeds.cleared && !stay.own;
+            let broken = u8::try_from(broken).unwrap_or(u8::MAX);
+            *robots = if is_empty { 0 } else { robots.saturating_sub(broken) };
         };
-        dismiss(&mut planet.plant_robots);
-        dismiss(&mut planet.mine_robots);
+        lose(&mut planet.defenders, deeds.broken.guards);
+        lose(&mut planet.mine_robots, deeds.broken.miners);
+        lose(&mut planet.plant_robots, deeds.broken.workers);
         // Who brings robots founds a colony.
         while store.count(EMBRYO) > 0 {
             let room = if planet.organic > 0 && planet.plant == 0 { 12 } else { 10 };
@@ -448,12 +522,15 @@ impl Campaign {
             store.stock[EMBRYO] -= 1.0;
         }
         store.grow(planet, self.flight.time);
-        let works = planet.mine_robots > 0 || planet.plant_robots > 0;
-        let taken = deeds.cleared && planet.clan != EMPTY && stay.secret.is_none();
-        if stay.secret.is_none()
-            && planet.clan != PARKAN
-            && (planet.clan == EMPTY && works || taken)
-        {
+        // An empty planet needs a mine at work, another one nobody who is left,
+        // not even of the robots just brought, and no ships (`417f3f`).
+        let is_won = if planet.clan == EMPTY {
+            planet.mine > 0 && planet.mine_robots > 0 || planet.plant > 0 && planet.plant_robots > 0
+        } else {
+            let left = [planet.mine_robots, planet.plant_robots, planet.defenders];
+            left == [0; 3] && !has_guards
+        };
+        if stay.secret.is_none() && planet.clan != PARKAN && is_won {
             planet.clan = PARKAN;
             planet.garrison = PARKAN;
             planet.guards = 0.0;

@@ -3,6 +3,7 @@
 use crate::game::Body;
 use crate::movers::{self, Mover, Slide};
 use crate::render::{Camera, Point, cross, dot, subtract};
+use crate::rooms::Rivals;
 use crate::walk::{EYE_HEIGHT, Solid, floor_below};
 use anyhow::Result;
 use parkan_formats::image::{self, Palette};
@@ -36,6 +37,7 @@ pub struct Scene {
     /// Triangles of floors, and the number of the room above each.
     pub grounds: Vec<([Point; 3], u8)>,
     pub rooms: Vec<Room>,
+    pub rivals: Rivals,
 }
 
 /// A computer in a wall.
@@ -59,6 +61,8 @@ pub struct Places {
     /// Where robots appear and walk to.
     pub robots: Vec<Point>,
     pub items: Vec<Point>,
+    /// For what is hidden.
+    pub secrets: Vec<Point>,
     /// Sources of a noise, by its number.
     pub noises: Vec<(usize, Point)>,
 }
@@ -66,6 +70,8 @@ pub struct Places {
 /// A closed door that leads to another level.
 pub struct Gate {
     pub number: usize,
+    /// The room it leads into.
+    pub room: Option<u8>,
     /// The middle of its lower edge.
     pub center: Point,
     /// Direction into the level.
@@ -100,6 +106,8 @@ pub struct Surface {
     pub slide: Option<Slide>,
     /// Which part of the light of a corner is from which lamp.
     pub lamplight: Vec<Lamplight>,
+    /// The rooms it belongs to.
+    pub rooms: [Option<u8>; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -223,7 +231,8 @@ impl Scene {
         });
         let water = triangles.filter_map(|triangle| hit(&triangle, place, up));
         let Some((height, _)) = water.min_by(|a, b| a.0.total_cmp(&b.0)) else { return false };
-        let mut solids = self.solids.iter().filter_map(|solid| hit(&solid.corners, place, up));
+        let solids = self.solids.iter().filter(|solid| self.rivals.has(solid.rooms));
+        let mut solids = solids.filter_map(|solid| hit(&solid.corners, place, up));
         solids.all(|(ceiling, _)| ceiling > height)
     }
 
@@ -272,6 +281,7 @@ impl Gate {
         let [x, y] = [0, 1].map(|axis| [bound(axis, f32::min), bound(axis, f32::max)]);
         Self {
             number,
+            room: None,
             center: [f32::midpoint(x[0], x[1]), f32::midpoint(y[0], y[1]), bound(2, f32::min)],
             normal: movers::normal(corners),
             half_width: (x[1] - x[0]).hypot(y[1] - y[0]) / 2.0,
@@ -355,7 +365,8 @@ pub fn texel_density(corners: &[Vertex], texture: &Texture) -> f32 {
     if area > 0.0 { (uv_area * (base.width * base.height) as f32 / area).sqrt() } else { 0.0 }
 }
 
-/// The start of the level, looking where the view is longest. Levels that are
+/// The start of the level, looking away from the cockpit of the player's ship,
+/// or else where the view is longest. Levels that are
 /// always entered from another one have none: takes a place where robots walk
 /// or a gate.
 pub fn start(level: &Level, scene: &Scene) -> Camera {
@@ -373,6 +384,10 @@ pub fn start(level: &Level, scene: &Scene) -> Camera {
         };
         return scene.gates.iter().find_map(|g| scene.arrival(g.number)).unwrap_or_else(nowhere);
     };
+    if scene.screens.iter().any(|screen| screen.is_ours) {
+        // All these ships are the same one.
+        return Camera { position, yaw: 0.0, pitch: 0.0 };
+    }
     let triangles: Vec<_> = scene.solids.iter().map(|solid| solid.corners).collect();
     let yaw = (0..16)
         .map(|i| i as f32 * std::f32::consts::TAU / 16.0)
@@ -441,8 +456,14 @@ mod tests {
     fn water_is_below_its_surface() {
         let corner = |x, y| Vertex { position: [x, y, 0.0], uv: [0.0; 2], light: 1.0 };
         let corners = vec![corner(0.0, 0.0), corner(9.0, 0.0), corner(9.0, 9.0), corner(0.0, 9.0)];
-        let surface =
-            Surface { corners, texture: 0, texel_density: 1.0, slide: None, lamplight: Vec::new() };
+        let surface = Surface {
+            corners,
+            texture: 0,
+            texel_density: 1.0,
+            slide: None,
+            lamplight: Vec::new(),
+            rooms: [None; 2],
+        };
         let mut scene = Scene { water: vec![surface], ..Scene::default() };
         assert!(scene.is_under_water([7.0, 2.0, -5.0]) && scene.is_under_water([2.0, 7.0, -5.0]));
         assert!(!scene.is_under_water([7.0, 2.0, 5.0]), "above");

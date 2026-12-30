@@ -56,6 +56,11 @@ pub fn turn(from: Vector, to: Vector, most: f64) -> Vector {
     unit(add(scale(from, most.cos()), scale(unit(side), most.sin())))
 }
 
+/// The length of a way along the axes only, as the original often measures.
+pub fn across_corners(way: Vector) -> f64 {
+    way.iter().map(|part| part.abs()).sum()
+}
+
 /// How near a way comes to a place.
 pub fn passes(from: Vector, step: Vector, place: Vector) -> f64 {
     let away = subtract(place, from);

@@ -104,7 +104,10 @@ impl Passage {
     pub fn threshold(&self) -> Vec<Solid> {
         let Some(gate) = self.far_gate() else { return Vec::new() };
         let corners = gate.space(OVERLAP, ASIDE);
-        let near = self.scene.solids.iter().filter(|solid| solid.is_fixed_near(&corners));
+        let near =
+            self.scene.solids.iter().filter(|solid| {
+                self.scene.rivals.has(solid.rooms) && solid.is_fixed_near(&corners)
+            });
         near.map(|solid| Solid::new(solid.corners.map(|corner| self.outward(corner)), None))
             .collect()
     }

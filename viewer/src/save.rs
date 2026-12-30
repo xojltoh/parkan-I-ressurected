@@ -150,4 +150,13 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn old_games_know_only_how_many_robots_there_are() -> Result<()> {
+        use parkan_space::visit::Robots;
+        assert_eq!(serde_json::from_str::<Robots>("7")?, Robots::guards(7));
+        let robots = Robots { guards: 1, miners: 2, workers: 3 };
+        assert_eq!(serde_json::from_str::<Robots>(&serde_json::to_string(&robots)?)?, robots);
+        Ok(())
+    }
 }

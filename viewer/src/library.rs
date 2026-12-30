@@ -3,22 +3,27 @@
 use crate::light;
 use crate::movers;
 use crate::render::Camera;
+use crate::rooms::Rivals;
 use crate::scene::{
     Gate, Lamp, Scene, Screen, Sprite, Surface, Texture, Vertex, WAYPOINTS, start, texel_density,
 };
 use crate::walk::{EYE_HEIGHT, Solid};
+use crate::works;
 use anyhow::{Context, Result};
 use parkan_formats::archive::Archive;
 use parkan_formats::image::Palette;
 use parkan_formats::level::{Level, Object};
 use parkan_formats::lighting::Lighting;
 use parkan_formats::world::World;
+use parkan_space::visit::Works;
 use std::collections::HashMap;
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+const ITEMS: i16 = 1001;
 const ROBOTS: i16 = 1002;
+const SECRETS: i16 = 1003;
 /// The first is `BS1.WAV`.
 const NOISES: RangeInclusive<i16> = 400..=444;
 
@@ -33,6 +38,17 @@ const SPRITES: [(RangeInclusive<i16>, f32, &[&str]); 4] = [
 const LAMPS: RangeInclusive<i16> = 300..=304;
 const LAMP_SIZE: f32 = 64.0;
 const LAMP_PICTURES: [&str; 4] = ["LUSTRE1.NGB", "LUSTRE2.NGB", "LUSTRE3.NGB", "LUSTRE4.NGB"];
+
+/// How many levels there are that one can get to, and how many of them have
+/// places for robots, for items, for what is hidden, and computers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Extent {
+    pub levels: usize,
+    pub with_robots: usize,
+    pub with_items: usize,
+    pub with_secrets: usize,
+    pub with_screens: usize,
+}
 
 /// The game's archives needed to show levels.
 pub struct Library {
@@ -64,10 +80,43 @@ impl Library {
         names
     }
 
-    pub fn load(&self, name: &str) -> Result<(Scene, Camera)> {
+    fn level(&self, name: &str) -> Result<Level> {
         let file = format!("{name}.BIN");
         let entry = self.levels.find(&file).with_context(|| format!("no level {name}"))?;
-        let level = Level::parse(&self.levels.read(entry)?).with_context(|| file)?;
+        Level::parse(&self.levels.read(entry)?).with_context(|| file)
+    }
+
+    /// What there is in the levels of a station that one can get to.
+    pub fn survey(&self, world: &World, works: Option<Works>) -> Result<Extent> {
+        let levels = world.zones.iter().map(|zone| self.level(&zone.level));
+        let levels: Vec<_> = levels.collect::<Result<_>>()?;
+        let reachable = works::reachable(world, &levels, works);
+        let mut extent = Extent::default();
+        for level in
+            levels.iter().zip(reachable).filter_map(|(level, is_there)| is_there.then_some(level))
+        {
+            let has = |kind| {
+                let is_open =
+                    |object: &Object| works::is_open(level.rooms[usize::from(object.zone)], works);
+                usize::from(
+                    level.objects.iter().any(|object| object.kind == kind && is_open(object)),
+                )
+            };
+            extent.levels += 1;
+            extent.with_robots += has(ROBOTS);
+            extent.with_items += has(ITEMS);
+            extent.with_secrets += has(SECRETS);
+            extent.with_screens += usize::from(level.screens().any(|(_, is_ours)| !is_ours));
+        }
+        Ok(extent)
+    }
+
+    /// Without what a planet does not have, if it is one.
+    pub fn load(&self, name: &str, works: Option<Works>) -> Result<(Scene, Camera)> {
+        let mut level = self.level(name)?;
+        if let Some(works) = works {
+            works::close(&mut level, works);
+        }
         let file = format!("{name}.LGT");
         let lighting = match self.levels.find(&file) {
             Some(entry) => Lighting::parse(&self.levels.read(entry)?).with_context(|| file)?,
@@ -108,7 +157,8 @@ impl Library {
         let whiteness = Palette::whiteness();
         let (movers, slides) = movers::find(level);
         let lamps = level.objects.iter().filter(|object| LAMPS.contains(&object.kind)).count();
-        let mut scene = Scene { movers, rooms: level.rooms.clone(), ..Scene::default() };
+        let rivals = Rivals::find(level);
+        let mut scene = Scene { movers, rooms: level.rooms.clone(), rivals, ..Scene::default() };
         for (i, polygon) in level.polygons().enumerate() {
             let name = polygon.texture.as_str();
             let texture = if let Some(&index) = known.get(name) {
@@ -138,14 +188,19 @@ impl Library {
                 scene.grounds.extend(triangles.map(|corners| (corners, room)));
             }
             if !polygon.water {
-                scene.solids.extend(triangles.map(|corners| Solid::new(corners, slide)));
+                let solid = |corners| Solid::new(corners, slide).of(polygon.zones);
+                scene.solids.extend(triangles.map(solid));
             }
             if let Some(number) = polygon.gate {
                 let leaves = movers::leaves(level, polygon);
                 let leaf = leaves.first().map(|&i| level.positions(&level.walls[i]));
-                scene.gates.push(Gate::new(number, [a, b, c, d], leaf));
+                let mut gate = Gate::new(number, [a, b, c, d], leaf);
+                gate.room = polygon.zones[0];
+                scene.gates.push(gate);
             }
-            let surface = Surface { corners, texture, texel_density, slide, lamplight: Vec::new() };
+            let rooms = polygon.zones;
+            let surface =
+                Surface { corners, texture, texel_density, slide, lamplight: Vec::new(), rooms };
             let triangles = lighting.polygons.get(i).map_or(&[][..], Vec::as_slice);
             let surfaces = if polygon.water { &mut scene.water } else { &mut scene.surfaces };
             surfaces.extend(light::apply(surface, triangles, lamps));
@@ -170,10 +225,14 @@ impl Library {
             } else if WAYPOINTS.contains(&object.kind) {
                 let [x, y, z] = object.position;
                 let Some([x, y, eye]) = scene.stand([x, y, z + EYE_HEIGHT]) else { continue };
-                let robots = object.kind == ROBOTS;
-                let places =
-                    if robots { &mut scene.places.robots } else { &mut scene.places.items };
-                places.push([x, y, eye - EYE_HEIGHT]);
+                let places = match object.kind {
+                    ROBOTS => &mut scene.places.robots,
+                    SECRETS => &mut scene.places.secrets,
+                    _ => &mut scene.places.items,
+                };
+                let place = [x, y, eye - EYE_HEIGHT];
+                places.push(place);
+                scene.rivals.places.push((place, object.zone));
             }
         }
         Ok(scene)
@@ -225,7 +284,7 @@ pub fn is_russian(game: &Path) -> Result<bool> {
 }
 
 /// The entries of an animated texture: `X.A4` is the last of four.
-fn frames(name: &str) -> Vec<String> {
+pub fn frames(name: &str) -> Vec<String> {
     let last = name.rsplit_once('.').and_then(|(stem, end)| {
         let number = end.strip_prefix(['A', 'a'])?.parse::<u8>().ok()?;
         (2..=9).contains(&number).then_some((stem, number))

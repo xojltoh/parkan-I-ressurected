@@ -122,6 +122,7 @@ mod tests {
             texel_density: 1.0,
             slide: None,
             lamplight: Vec::new(),
+            rooms: [None; 2],
         }
     }
 

@@ -1,8 +1,10 @@
-//! What can be clicked in the cockpit: the menu of the left display, icons,
+//! What can be clicked in the cockpit: the displays, icons,
 //! the gauge of speed and the names on the panel. The places are those of
 //! `446030` and `4462d0` in `PARKAN.EXE`.
 
+use crate::display::Side;
 use crate::hud::{GREEN, SCREEN, fill, paint, paint_at, sprite, text, width};
+use crate::pages::Page;
 use crate::render::Frame;
 use anyhow::Result;
 use parkan_formats::archive::Archive;
@@ -22,10 +24,12 @@ pub enum Order {
     Missile(usize),
     /// How high on the gauge, of its bars.
     Speed(i32),
-    Damage,
-    Hold,
-    /// The next page of the display.
-    Turn,
+    /// Something else on the active display.
+    Show(Page),
+    /// The next thing or planet, or the one before.
+    Turn(bool),
+    /// Pays what the other ship asks for.
+    Send,
     GoInside,
     /// The mouse turns the ship again.
     Steer,
@@ -37,7 +41,6 @@ type Button = (Area, &'static str, Order);
 
 /// Clicks in the window steer.
 const WINDOW: Area = [38, 61, 602, 299];
-const DISPLAY: Area = [6, 311, 193, 460];
 const GAUGE: Area = [1, 101, 37, 299];
 const BARS: i32 = 41;
 /// The speed at the top.
@@ -50,7 +53,7 @@ const HINT_HEIGHT: usize = 13;
 const BUTTONS: [Button; 18] = [
     ([3, 7, 147, 59], "LAUNCH DRONE VS MARKED TARGET", Order::Press(KeyCode::KeyI)),
     ([152, 13, 180, 55], "RETURN DRONES", Order::Press(KeyCode::KeyO)),
-    ([186, 9, 321, 58], "DAMAGE/REPAIR INDICATOR", Order::Damage),
+    ([186, 9, 321, 58], "DAMAGE/REPAIR INDICATOR", Order::Show(Page::Damage)),
     ([327, 11, 466, 28], "ENERGY ON SHIELD", Order::Press(KeyCode::KeyS)),
     ([467, 11, 489, 28], "ENERGY ON SHIELD + GUN", Order::Press(KeyCode::KeyB)),
     ([490, 11, 627, 28], "ENERGY ON GUN", Order::Press(KeyCode::KeyG)),
@@ -69,15 +72,38 @@ const BUTTONS: [Button; 18] = [
 ];
 
 /// The menu, in the order of its pictures.
-const MENU: [Button; 6] = [
-    ([33, 332, 64, 364], "CONNECTION: PAY WHAT IS ASKED", Order::Press(KeyCode::KeyC)),
-    ([72, 333, 103, 365], "INVENTORY", Order::Hold),
-    ([133, 334, 164, 365], "NAVIGATION", Order::Press(KeyCode::KeyM)),
-    ([130, 373, 161, 404], "PLANETS", Order::Press(KeyCode::KeyV)),
-    ([81, 379, 112, 411], "DAMAGE", Order::Damage),
-    ([41, 380, 72, 411], "TRACKING", Order::Press(KeyCode::KeyZ)),
+const MENU: [(&str, Order); 6] = [
+    ("CONNECTION", Order::Show(Page::Connection)),
+    ("INVENTORY", Order::Show(Page::Hold)),
+    ("NAVIGATION", Order::Press(KeyCode::KeyM)),
+    ("PLANETS", Order::Show(Page::Planet)),
+    ("DAMAGE", Order::Show(Page::Damage)),
+    ("TRACKING", Order::Show(Page::Tracking)),
 ];
-const INSIDE: Button = ([65, 422, 124, 453], "GO INSIDE PARKAN", Order::GoInside);
+/// Where that is on each display.
+const ENTRIES: [[Area; MENU.len()]; 2] = [
+    [
+        [33, 332, 64, 364],
+        [72, 333, 103, 365],
+        [133, 334, 164, 365],
+        [130, 373, 161, 404],
+        [81, 379, 112, 411],
+        [41, 380, 72, 411],
+    ],
+    [
+        [575, 332, 606, 364],
+        [536, 333, 567, 365],
+        [475, 334, 506, 365],
+        [478, 373, 509, 404],
+        [527, 379, 558, 411],
+        [567, 380, 598, 411],
+    ],
+];
+/// The words on the last line.
+const LAST_LINES: [Area; 2] = [[65, 422, 124, 453], [514, 422, 577, 453]];
+/// Halves that lead to the one before and the next one.
+const HALVES: [[Area; 2]; 2] =
+    [[[22, 316, 100, 453], [101, 316, 176, 453]], [[467, 316, 537, 453], [538, 316, 616, 453]]];
 
 /// Left edges of the icons, the last ones to the right of the window.
 const ICONS: [usize; 8] = [44, 70, 96, 122, 148, 174, 200, 578];
@@ -100,36 +126,47 @@ pub struct Signs {
 pub struct Controls {
     /// Dark and lit.
     icons: Vec<[Sprite; 2]>,
-    back: Sprite,
-    /// For each frame, the entries of the menu.
-    menu: Vec<Vec<Sprite>>,
+    /// For each display, its back and for each frame the entries.
+    menus: [(Sprite, Vec<Vec<Sprite>>); 2],
 }
 
 fn holds([left, top, right, bottom]: Area, [x, y]: [usize; 2]) -> bool {
     (left..=right).contains(&x) && (top..=bottom).contains(&y)
 }
 
-fn buttons(has_menu: bool) -> impl Iterator<Item = Button> {
-    let menu = if has_menu { &MENU[..] } else { &[] };
-    BUTTONS.iter().chain(menu).copied().chain(has_menu.then_some(INSIDE))
+/// What can be clicked on a display.
+fn buttons_of(side: Side, page: Page) -> Vec<Button> {
+    let last = LAST_LINES[side as usize];
+    let [before, next] = HALVES[side as usize];
+    let halves =
+        [(before, "THE ONE BEFORE", Order::Turn(false)), (next, "THE NEXT ONE", Order::Turn(true))];
+    let send = (last, "SEND WHAT IS ASKED FOR", Order::Send);
+    match page {
+        Page::Menu => {
+            let entries = ENTRIES[side as usize].into_iter().zip(MENU);
+            let entries = entries.map(|(area, (words, order))| (area, words, order));
+            entries.chain([(last, "GO INSIDE PARKAN", Order::GoInside)]).collect()
+        }
+        Page::Connection => vec![send],
+        Page::Hold => [send].into_iter().chain(halves).collect(),
+        Page::Planet => halves.to_vec(),
+        Page::Damage | Page::Tracking => Vec::new(),
+    }
+}
+
+fn buttons(pages: [Page; 2]) -> impl Iterator<Item = Button> {
+    let displays = Side::BOTH.into_iter().zip(pages);
+    BUTTONS.into_iter().chain(displays.flat_map(|(side, page)| buttons_of(side, page)))
 }
 
 /// What a click at a place of the screen does.
-pub fn order(at: [usize; 2], has_menu: bool) -> Option<Order> {
+pub fn order(at: [usize; 2], pages: [Page; 2]) -> Option<Order> {
     if holds(GAUGE, at) {
         let bar = GAUGE_BOTTOM.saturating_sub(at[1]).div_ceil(BAR);
         return Some(Order::Speed(i32::try_from(bar).unwrap_or(BARS).min(BARS)));
     }
-    let button = buttons(has_menu).find(|&(area, ..)| holds(area, at));
-    button.map(|(.., order)| order).or_else(|| match at {
-        at if holds(WINDOW, at) => Some(Order::Steer),
-        at if holds(DISPLAY, at) && !has_menu => Some(Order::Turn),
-        _ => None,
-    })
-}
-
-pub fn is_on_display(at: [usize; 2]) -> bool {
-    holds(DISPLAY, at)
+    let button = buttons(pages).find(|&(area, ..)| holds(area, at));
+    button.map(|(.., order)| order).or_else(|| holds(WINDOW, at).then_some(Order::Steer))
 }
 
 /// The speed for a height on the gauge.
@@ -164,14 +201,18 @@ impl Controls {
             let lit = sprite(space, &format!("PICT{:02}.NGB", i + 4))?;
             Ok([sprite(space, &format!("DPICT{:02}.NGB", i + 1))?, lit])
         };
-        // The even ones are for the left display. The last one, 10, is the
-        // sixth.
-        let entry = |frame: usize, i: usize| sprite(menu, &format!("BMD{frame:02}{}.NGB", 2 * i));
-        let entries = |frame| (0..MENU.len()).map(|i| entry(frame, i)).collect();
+        // The even ones are for the left display, the others for the right one.
+        let entries = |side: Side, frame: usize| {
+            let name = |i| format!("BMD{frame:02}{}.NGB", 2 * i + side as usize);
+            (0..MENU.len()).map(|i| sprite(menu, &name(i))).collect()
+        };
+        let entries = |side| (1..=FRAMES).map(|frame| entries(side, frame)).collect::<Result<_>>();
         Ok(Self {
             icons: (0..ICONS.len()).map(icon).collect::<Result<_>>()?,
-            back: sprite(menu, "BMD0001.NGB")?,
-            menu: (1..=FRAMES).map(entries).collect::<Result<_>>()?,
+            menus: [
+                (sprite(menu, "BMD0001.NGB")?, entries(Side::Left)?),
+                (sprite(menu, "BMD0002.NGB")?, entries(Side::Right)?),
+            ],
         })
     }
 
@@ -188,14 +229,16 @@ impl Controls {
         palette: &Palette,
         tick: u64,
         pointer: Option<[usize; 2]>,
+        side: Side,
     ) {
-        paint(frame, &self.back, palette);
+        let (back, entries) = &self.menus[side as usize];
+        paint(frame, back, palette);
         let step = usize::try_from(tick / 2).unwrap_or(0);
-        for (i, (area, ..)) in MENU.iter().enumerate() {
+        for (i, area) in ENTRIES[side as usize].iter().enumerate() {
             let is_chosen = pointer.is_some_and(|at| holds(*area, at));
             let picture =
                 if is_chosen { WAITING + step % (FRAMES - WAITING) } else { step / 8 % WAITING };
-            paint(frame, &self.menu[picture][i], palette);
+            paint(frame, &entries[picture][i], palette);
         }
     }
 
@@ -213,8 +256,8 @@ impl Controls {
 }
 
 /// Says what is below the mouse, on a dark ground as it covers other texts.
-pub fn hint(frame: &mut Frame, font: &Font, at: [usize; 2], has_menu: bool) {
-    let button = buttons(has_menu).find(|&(area, ..)| holds(area, at));
+pub fn hint(frame: &mut Frame, font: &Font, at: [usize; 2], pages: [Page; 2]) {
+    let button = buttons(pages).find(|&(area, ..)| holds(area, at));
     let (top, words) = match button {
         Some((area, words, _)) => (area[1], words),
         None if holds(GAUGE, at) => (at[1], "THE SPEED OF PARKAN"),
@@ -237,19 +280,26 @@ mod tests {
 
     #[test]
     fn places_have_orders() {
-        assert_eq!(order([330, 15], false), Some(Order::Press(KeyCode::KeyS)));
-        assert_eq!(order([320, 180], false), Some(Order::Steer));
+        let menus = [Page::Menu; 2];
+        assert_eq!(order([330, 15], menus), Some(Order::Press(KeyCode::KeyS)));
+        assert_eq!(order([320, 180], menus), Some(Order::Steer));
         // The icons lie in the window, but are above it.
-        assert_eq!(order([80, 270], false), Some(Order::Press(KeyCode::KeyA)));
-        assert_eq!(order([90, 440], true), Some(Order::GoInside));
-        assert_eq!(order([90, 440], false), Some(Order::Turn));
-        assert_eq!(order([320, 400], true), None, "the radar");
+        assert_eq!(order([80, 270], menus), Some(Order::Press(KeyCode::KeyA)));
+        assert_eq!(order([320, 400], menus), None, "the radar");
+        let pages = [Page::Menu, Page::Hold];
+        assert_eq!(order([90, 440], pages), Some(Order::GoInside));
+        assert_eq!(order([540, 440], pages), Some(Order::Send));
+        assert_eq!(order([500, 380], pages), Some(Order::Turn(false)));
+        assert_eq!(order([580, 380], pages), Some(Order::Turn(true)));
+        assert_eq!(order([580, 373], menus), None, "between two entries");
+        assert_eq!(order([580, 350], menus), Some(Order::Show(Page::Connection)));
+        assert_eq!(order([90, 440], [Page::Damage; 2]), None);
     }
 
     #[test]
     fn the_gauge_sets_the_speed() {
         let player = Player::default();
-        let speed = |y| match order([20, y], false) {
+        let speed = |y| match order([20, y], [Page::Menu; 2]) {
             Some(Order::Speed(bar)) => throttle(bar, &player),
             other => panic!("{other:?}"),
         };
@@ -285,7 +335,9 @@ mod tests {
     #[test]
     fn hints_are_translated() {
         let others = ["THE SPEED OF PARKAN", "CLICK TO STEER"];
-        for words in buttons(true).map(|(_, words, _)| words).chain(others) {
+        let pages = [[Page::Menu, Page::Hold], [Page::Connection, Page::Planet]];
+        let words = pages.into_iter().flat_map(buttons).map(|(_, words, _)| words);
+        for words in words.chain(others) {
             assert!(crate::russian::has(words), "{words}");
         }
     }

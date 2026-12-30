@@ -453,7 +453,8 @@ impl Flight {
     }
 
     /// Chooses one of the ships in reach of the radar.
-    pub fn choose_target(&mut self, choice: Choice) {
+    /// Returns false, and keeps the target, if there are none.
+    pub fn choose_target(&mut self, choice: Choice) -> bool {
         let (player, radar) = (&self.player, self.player.radar());
         let see = |ship: &Ship| player.frame.see(subtract(ship.position, player.position));
         let seen = self.ships.iter().map(|(&id, ship)| (id, see(ship)));
@@ -471,6 +472,9 @@ impl Flight {
                 _ => seen.last(),
             },
         };
-        self.player.target = chosen.map(|&(id, _)| Target::Ship(id));
+        if let Some(&(id, _)) = chosen {
+            self.player.target = Some(Target::Ship(id));
+        }
+        chosen.is_some()
     }
 }

@@ -39,16 +39,20 @@ inside your own ship, too.
 | Mouse, number pad | turn | Page Up, Home | roll |
 | + -, X | speed, boost | Space, left button | fire |
 | Enter, W | missile, other kind | Shift | mine |
-| Left, Right, Tab, V | other target, ship ahead, planet | A | autopilot |
+| Left, Right, Ctrl, V | other target, ship ahead, planet | A | autopilot |
 | D | dock at a ship | C | pay what a ship asks |
 | I, O | drone out, back | M, N | star map, notes |
-| Right button | free the mouse, menu | F2 | hide the cockpit |
-| 0 S B G F E H P R | share out energy | F1, Backspace | next page of the left display, look back |
+| Right button | free the mouse, menu | F10 | hide the cockpit |
+| Tab | use the other display | F8, F9 | save, load |
+| F1 F2 F3 | connection, hold, star map | F4 F5 F6 F7 | planet, damage, tracking, menu |
+| 0 S B G F E H P R | share out energy | Backspace | look back |
 
 | On foot | | | |
 |---|---|---|---|
 | Mouse, W A S D | look, move | Left button | laser |
 | Space, Shift | jump, run | Right button | other gun |
+| Ctrl | lie down, stand up | F5, F9 | save, load |
+| Q, Ins | climb a wall | M | music |
 | E | computer | 1 2 3, wheel | machine gun, cannon, rockets |
 | H, L | helmet, brightness | 4 | aim mark |
 
@@ -58,7 +62,7 @@ figure in the last room of your ship heals you.
 
 During films, Space shows the next one and Escape ends them all.
 
-F5 saves and F9 loads. Escape opens the menu, with ten saved games, which are
+On foot F5 saves and F9 loads. Escape opens the menu, with ten saved games, which are
 in your own data folder, not in the game folder. F1 shows the keys there, and F2
 the options: view, volume, mouse, whole screen and others.
 K turns the music off.

@@ -1,10 +1,11 @@
 //! Robots: they walk straight on, turn at obstacles, and shoot at the player
 //! if they are hostile. The rules and numbers are those of `WALK3D.DLL`.
 
-use crate::game::{Body, unit};
+use crate::game::{Body, HEAD, unit};
 use crate::render::{Camera, Point, subtract};
 use crate::scene::Scene;
-use crate::walk::{EYE_HEIGHT, Walker, floor_below, obstacle};
+use crate::walk::{EYE_HEIGHT, Up, Walker, floor_below, obstacle};
+use crate::works::Duty;
 use parkan_space::random::Random;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_PI_4, FRAC_PI_8};
@@ -18,9 +19,10 @@ const AIMING: usize = 3;
 /// How near the largest robot must be to shoot.
 const SHORT_RANGE: f32 = 900.0;
 const TALKING_RANGE: f32 = 512.0;
-/// Seconds of a picture of a breaking robot, and how long it lies.
+/// Seconds of a picture of a breaking robot.
 const BREAKING_FRAME: f32 = 0.13;
-const REST: f32 = 6.0;
+/// How many pictures there are of each kind.
+const BREAKING: [u8; 10] = [8, 8, 7, 9, 8, 8, 7, 7, 7, 7];
 /// How much deeper the floor ahead may be. A guess.
 const DROP: f32 = 100.0;
 const KNEE: f32 = 50.0;
@@ -46,6 +48,8 @@ pub const KINDS: [Kind; 10] = [
 
 pub const SMALLEST: usize = 2;
 const LARGEST: usize = 6;
+/// The kinds that leave nothing when they break (`100134b3`).
+const WITHOUT_REMAINS: [usize; 2] = [SMALLEST, 3];
 
 pub struct Kind {
     /// The first of its prototypes: eight directions, death, attack.
@@ -126,6 +130,8 @@ pub struct Robot {
     /// there is no better way.
     #[serde(default)]
     squeeze: f32,
+    #[serde(default)]
+    pub duty: Duty,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -156,6 +162,7 @@ impl Robot {
             clock: 0.0,
             pause: 1.0,
             squeeze: 0.0,
+            duty: Duty::Guard,
         }
     }
 
@@ -182,8 +189,14 @@ impl Robot {
         self.task == Task::Broken
     }
 
+    /// Whether it is broken, and nothing is to be seen of it any more.
     pub fn is_gone(&self) -> bool {
-        self.is_broken() && self.clock > REST
+        self.is_broken() && self.clock >= f32::from(BREAKING[self.kind]) * BREAKING_FRAME
+    }
+
+    /// Whether another robot can be made of what is left of it.
+    pub fn has_remains(&self) -> bool {
+        !WITHOUT_REMAINS.contains(&self.kind)
     }
 
     /// It breaks if less than `least` of its strength is left, and turns to
@@ -220,7 +233,8 @@ impl Robot {
         seconds: f32,
     ) -> Option<Act> {
         self.clock += seconds;
-        let target = player.map(|body| [body.feet[0], body.feet[1], body.feet[2] + EYE_HEIGHT]);
+        let target =
+            player.map(|body| [body.feet[0], body.feet[1], body.feet[2] + body.height - HEAD]);
         match self.task {
             Task::Walk => {
                 self.advance(scene, seconds);
@@ -242,7 +256,7 @@ impl Robot {
         }
         let way = self.kind().step() / self.kind().pause() * seconds;
         let (sin, cos) = self.view.yaw.sin_cos();
-        self.walker.walk(&mut self.view, scene, [cos * way, sin * way], false, seconds);
+        self.walker.walk(&mut self.view, scene, [cos * way, sin * way], Up::No, seconds);
     }
 
     fn decide(
