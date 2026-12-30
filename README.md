@@ -1,9 +1,37 @@
-# parkan-I-ressurected
-Parkan: The Imperial Chronicles as native programs. You need an original copy.
+# Parkan: The Imperial Chronicles, resurrected
 
-The game runs natively on macOS, Linux and Windows: flying from star to star,
-trade, missions and the story, and fighting through stations and ships on
-foot. What still differs from the original is in [the roadmap](docs/roadmap.md).
+[По-русски](README.ru.md)
+
+![The cockpit, with two transports near a planet](docs/pictures/cockpit.jpg)
+
+*Parkan: The Imperial Chronicles* is a Russian game of 1997 by Nikita: a space
+simulator with trade and a story, and a shooter inside of ships and planets.
+You are the pilot of the cruiser Parkan and look for the lost ship Wanderer,
+among clans that each remember what you did to them.
+
+This project is a new engine for it, written in Rust from the ground up. It
+reads the files of the original and runs natively on Windows, macOS and Linux,
+without Wine or an emulator. **You need an original copy**, such as the one from
+GOG, in English or Russian; no file of the game is part of this project.
+
+| | |
+|---|---|
+| ![A robot, seen through the helmet](docs/pictures/robot.jpg) | ![A robot in the hall of a station](docs/pictures/station.jpg) |
+| ![The map of a system and a planet on the displays](docs/pictures/planets.jpg) | ![A corridor of a station](docs/pictures/corridor.jpg) |
+
+## What works
+
+- The whole game from start to end: flight and fights in space, trade, missions,
+  colonies, the story, and every station, ship and moon on foot
+- Films, music, voices and both languages of the original
+- The behavior of the original wherever it is known, from how robots aim to what
+  a colony pays; what differs is written down in [the roadmap](docs/roadmap.md)
+  and in [the notes on the space game](docs/space.md)
+- Keys that can be changed, the whole screen, and ten saved games
+- A launcher that finds the game, tells what is new, and updates itself
+
+This is a project of fans, with no ties to the makers of the game. The names and
+the pictures of the game belong to their owners.
 
 ## Download
 
@@ -112,15 +140,17 @@ the programs can be downloaded from the run.
     parkan-data extract SYS.LIB out/sys
     parkan-data png TEXTURES.LIB out/sys/PAL1.PAL out/textures
 
+## Building
+
+With [Rust](https://rustup.rs) and, on Linux, `libasound2-dev`:
+
+    cargo build --release
+
+How the code is laid out is in [AGENTS.md](AGENTS.md), what is known of the
+files of the game in [docs/formats.md](docs/formats.md), and how releases are
+made in [docs/releasing.md](docs/releasing.md).
+
 ## License
 
-Copyright (C) 2026 the authors of Parkan resurrected
-
-This program is free software: you can redistribute it and/or modify it under
-the terms of the GNU General Public License as published by the Free Software
-Foundation, either version 3 of the License, or (at your option) any later
-version. It comes without any warranty. See [LICENSE](LICENSE).
-
-The license covers the code of this project only. *Parkan: The Imperial
-Chronicles*, its files, texts, pictures, sounds and name belong to their
-owners; none of the game's files are included.
+GPL 3 or later, see [LICENSE](LICENSE). It covers the code, not the pictures of
+the game in `docs/pictures`.

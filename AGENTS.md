@@ -98,7 +98,8 @@ and finds what cannot be reached;
 - Every multi-step change must survive being killed at any point: copy first,
   then save the state atomically, or write a journal before moving files.
 - File names are compared case-insensitively (`MANUAL.pdf` / `manual.PDF`).
-- Tests use `testing::Fixture`; never commit game files.
+- Tests use `testing::Fixture`; never commit game files. Screenshots for the README
+  are in `docs/pictures`.
 - `unsafe` is forbidden.
 - Parsers treat files as untrusted: errors, never panics. Check a new parser
   against every matching file of a real installation, and look at the result.
