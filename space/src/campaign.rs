@@ -5,6 +5,7 @@ use crate::contact::Contact;
 use crate::economy::{self, GEOLOGIST, SCIENTIST, Store};
 use crate::flight::{BodyKind, EMBRYO, Event, FUEL, Flight, Role, Ship, ShipId};
 use crate::mission::Mission;
+use crate::player::Choice;
 use crate::random::Random;
 use crate::script::Script;
 use crate::story::Story;
@@ -348,8 +349,8 @@ impl Campaign {
     }
 
     /// Ships are asked what they want when the player looks at them.
-    pub fn choose_target(&mut self, next: bool) {
-        self.flight.choose_target(next);
+    pub fn choose_target(&mut self, choice: Choice) {
+        self.flight.choose_target(choice);
         self.meet_target();
     }
 
@@ -360,11 +361,16 @@ impl Campaign {
             |&i: &usize| matches!(bodies[i].kind, BodyKind::Planet(_) | BodyKind::Satellite(_));
         let current = match self.flight.player.target {
             Some(crate::flight::Target::Body(body)) => body,
-            _ => 0,
+            // A ship that called has taken its place.
+            _ => self.flight.player.planet.unwrap_or(0),
         };
         let next =
             (current + 1..bodies.len()).chain(0..=current.min(bodies.len() - 1)).find(is_planet);
+        self.flight.player.planet = next;
         self.flight.player.target = next.map(crate::flight::Target::Body);
+        if self.flight.player.autopilot {
+            self.flight.player.course = self.flight.player.target;
+        }
     }
 
     /// Whether ships are near that do not let the autopilot work.

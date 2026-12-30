@@ -9,6 +9,7 @@ use parkan_formats::image::Palette;
 use parkan_formats::sprite::Sprite;
 use parkan_formats::starmap::System;
 use parkan_space::campaign::{Campaign, NoJump};
+use parkan_space::galaxy::PARKAN;
 use parkan_space::names;
 use std::path::Path;
 use winit::keyboard::KeyCode;
@@ -157,8 +158,12 @@ impl Chart {
         show(CHOSEN, self.cursor);
 
         let system = &campaign.map.systems[self.cursor];
-        let clans: Vec<_> =
-            system.clans.iter().map(|&clan| names::CLAN_NAMES[usize::from(clan)]).collect();
+        let clans: Vec<_> = system
+            .clans
+            .iter()
+            .filter(|&&clan| clan < PARKAN)
+            .map(|&clan| names::CLAN_NAMES[usize::from(clan)])
+            .collect();
         let clans = if clans.is_empty() { "NOBODY".to_owned() } else { clans.join(", ") };
         let jump = match campaign.can_jump(self.cursor) {
             Ok(cost) => format!("ENTER OR CLICK: JUMP FOR {cost} OF {} FUEL", campaign.fuel()),

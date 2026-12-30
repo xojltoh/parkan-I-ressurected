@@ -710,9 +710,24 @@ fn a_game_begins_with_a_call_for_help() -> Result<()> {
         for _ in 0..10 {
             voyage.advance(&mut session, &HashSet::new(), 0.1)?;
         }
-        if [10, 16, 32, 45, 50].contains(&seconds) {
+        if [9, 16, 32, 45, 50].contains(&seconds) {
             voyage.draw_space(&mut frame);
             picture(&format!("begin-{seconds}"), &frame)?;
+        }
+        if seconds == 9 {
+            // The caller is the target; the arrows choose others and come back.
+            let target = |voyage: &Voyage| voyage.state.campaign.flight.player.target;
+            let caller = voyage.state.campaign.contact.clone().context("nobody calls")?;
+            let first = Some(parkan_space::flight::Target::Ship(caller.ship));
+            ensure!(target(&voyage) == first, "{caller:?} is not {:?}", target(&voyage));
+            let class = voyage.state.campaign.flight.ships[&caller.ship].class;
+            ensure!(
+                [parkan_space::class::CRUISER, parkan_space::class::CARGO].contains(&class),
+                "a transport of class {class}"
+            );
+            voyage.press(&mut session, KeyCode::ArrowRight)?;
+            voyage.press(&mut session, KeyCode::ArrowLeft)?;
+            ensure!(target(&voyage) == first, "{:?} after {caller:?}", target(&voyage));
         }
     }
     let campaign = &mut voyage.state.campaign;
@@ -840,6 +855,7 @@ fn pilots_are_seen_when_they_speak() -> Result<()> {
         let campaign = &mut voyage.state.campaign;
         let ship = campaign.flight.ships.get_mut(&id).context("the ship is gone")?;
         ship.clan = clan;
+        campaign.flight.player.target = Some(parkan_space::flight::Target::Ship(id));
         let text = format!("I AM OF CLAN {clan}");
         campaign.contact = Some(Contact { ship: id, text, mood, offer: None });
         voyage.draw_space(&mut frame);

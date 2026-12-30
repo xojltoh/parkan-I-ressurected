@@ -5,7 +5,7 @@ use crate::flight::{
     BodyKind, EMBRYO, Event, Flight, HATE, Maneuver, Owner, PIRATES, Role, Ship, Target, damage,
 };
 use crate::galaxy;
-use crate::player::{Controls, WHOLE, system};
+use crate::player::{Choice, Controls, WHOLE, system};
 use crate::random::Random;
 use crate::vector::{Frame, Vector, add, distance, length, subtract, unit};
 use parkan_formats::starmap::StarMap;
@@ -133,7 +133,7 @@ fn neutral_ships_become_enemies_when_shot() {
 fn missiles_follow_their_target() {
     let (mut map, mut flight) = duel(2, Role::Guard, 1500.0);
     let id = *flight.ships.keys().next().unwrap();
-    flight.choose_target(false);
+    flight.choose_target(Choice::Ahead);
     assert_eq!(flight.player.target, Some(Target::Ship(id)));
     flight.ships.get_mut(&id).unwrap().damage = damage::GUNS;
     let before = flight.ships[&id].hull;
@@ -297,7 +297,7 @@ fn long_flights_stay_sane() {
                 ..Controls::default()
             };
             run(&mut map, &mut flight, controls, 25);
-            flight.choose_target(true);
+            flight.choose_target(Choice::Next);
             if i % 40 == 0 {
                 let next = random.below(map.systems.len());
                 flight.enter(&mut map, next);
@@ -309,4 +309,46 @@ fn long_flights_stay_sane() {
         }
         assert!((length(flight.player.frame.ahead) - 1.0).abs() < 1e-6);
     }
+}
+
+#[test]
+fn targets_go_around_both_ways() {
+    let (_, mut flight) = start(3);
+    let ship = flight.ships.values().next().unwrap().clone();
+    flight.ships.clear();
+    for i in 0..3 {
+        let position = add(flight.player.position, [0.0, 0.0, 900.0 - 200.0 * f64::from(i)]);
+        flight.ships.insert(i, Ship { position, ..ship.clone() });
+    }
+    let mut choose = |choice| {
+        flight.choose_target(choice);
+        flight.player.target
+    };
+    for (choice, expected) in [
+        (Choice::Next, 0),
+        (Choice::Next, 1),
+        (Choice::Previous, 0),
+        (Choice::Previous, 2),
+        (Choice::Next, 0),
+    ] {
+        assert_eq!(choose(choice), Some(Target::Ship(expected)));
+    }
+}
+
+#[test]
+fn the_autopilot_keeps_its_course() {
+    let (mut map, mut flight) = start(3);
+    let place = |flight: &Flight, body: usize| flight.bodies[body].position;
+    let planet = flight.bodies.len() - 1;
+    flight.player.target = Some(Target::Body(planet));
+    assert!(flight.start_autopilot());
+    let before = distance(flight.player.position, place(&flight, planet));
+    // A ship calls on the way.
+    let id = *flight.ships.keys().next().unwrap();
+    flight.player.target = Some(Target::Ship(id));
+    for _ in 0..200 {
+        flight.advance(&mut map, &Controls::default());
+    }
+    let after = distance(flight.player.position, place(&flight, planet));
+    assert!(after < before, "{before} {after}");
 }

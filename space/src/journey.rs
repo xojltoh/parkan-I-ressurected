@@ -2,10 +2,10 @@
 
 use crate::campaign::{Campaign, KEY, LARGE_JUMPER, NoJump, SMALL_JUMPER};
 use crate::contact::Offer;
-use crate::flight::{BodyKind, EMBRYO, FUEL, Role, Target};
+use crate::flight::{Body, BodyKind, EMBRYO, FUEL, Role, Target};
 use crate::galaxy::{EMPTY, PARKAN};
 use crate::mission::Task;
-use crate::player::{Controls, WHOLE};
+use crate::player::{Choice, Controls, WHOLE};
 use crate::visit::{Deeds, NoDeal, Place, Secret, Stay};
 
 fn start(seed: u64) -> Campaign {
@@ -202,7 +202,8 @@ fn the_story_can_be_played_to_its_end() {
 
         let hegemount = campaign.story.vanished.unwrap();
         campaign.jump(hegemount).unwrap();
-        assert_eq!(campaign.flight.bodies.len(), 1, "he is gone");
+        let is_planet = |body: &Body| matches!(body.kind, BodyKind::Planet(_));
+        assert!(!campaign.flight.bodies.iter().any(is_planet), "he is gone");
         campaign.flight.player.items[KEY] = 1;
         let machine = campaign.story.time_machine.unwrap();
         campaign.jump(campaign.map.planets[machine].system).unwrap();
@@ -239,7 +240,7 @@ fn long_games_stay_valid() {
                 let controls = Controls { faster: 1, fire: tick % 7 == 0, ..Controls::default() };
                 campaign.advance(&controls);
                 if tick % 50 == 0 {
-                    campaign.choose_target(true);
+                    campaign.choose_target(Choice::Next);
                     campaign.accept();
                 }
             }
@@ -325,6 +326,7 @@ fn the_first_transport_calls_and_begins_the_story() {
     };
     assert_eq!(wait(&mut campaign, 10), ["Help!"]);
     let transport = campaign.contact.clone().unwrap().ship;
+    assert_eq!(campaign.flight.player.target, Some(Target::Ship(transport)));
     assert_eq!(wait(&mut campaign, 25), ["Dock to my ship!"]);
     assert_eq!(campaign.contact.clone().unwrap().text, "Dock to my ship!");
     // The later line is only heard by those who call.
@@ -337,4 +339,16 @@ fn the_first_transport_calls_and_begins_the_story() {
     let stay = campaign.board(transport).unwrap();
     assert!(stay.news.contains("LOOKING FOR JUMPER"), "{}", stay.news);
     assert_eq!(campaign.map.systems[0].event, 0, "it is told once");
+}
+
+#[test]
+fn a_call_does_not_change_the_order_of_planets() {
+    let mut campaign = start(3);
+    campaign.choose_planet();
+    let first = campaign.flight.player.target;
+    let id = *campaign.flight.ships.keys().next().unwrap();
+    campaign.flight.player.target = Some(Target::Ship(id));
+    campaign.choose_planet();
+    assert!(matches!(campaign.flight.player.target, Some(Target::Body(_))));
+    assert_ne!(campaign.flight.player.target, first);
 }

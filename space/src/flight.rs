@@ -255,6 +255,8 @@ impl Flight {
         self.random.is_valid()
             && self.player.is_valid()
             && target(self.player.target)
+            && target(self.player.course)
+            && self.player.planet.is_none_or(body)
             && self.ships.values().all(|ship| {
                 ship.class < CLASSES.len()
                     && clan(ship.clan)
@@ -278,7 +280,7 @@ impl Flight {
         let place = [500.0 * ORBIT_UNIT; 3];
         self.player.position = place;
         self.player.frame = Frame::default().facing(unit(scale(place, -1.0)));
-        self.player.target = None;
+        (self.player.target, self.player.course, self.player.planet) = (None, None, None);
         self.populate(map);
     }
 
@@ -444,8 +446,8 @@ impl Flight {
     /// Nobody can follow or attack a ship that is gone.
     pub(crate) fn forget(&mut self, id: ShipId) {
         let gone = Some(Target::Ship(id));
-        if self.player.target == gone {
-            self.player.target = None;
+        for target in [&mut self.player.target, &mut self.player.course] {
+            target.take_if(|target| Some(*target) == gone);
         }
         let relations = self.relations;
         for ship in self.ships.values_mut().filter(|ship| ship.target == gone) {
@@ -700,7 +702,7 @@ impl Flight {
         self.bodies.retain(|body| body.kind == BodyKind::Star);
         // Nobody has a home here any more.
         self.ships.clear();
-        self.player.target = None;
+        (self.player.target, self.player.course, self.player.planet) = (None, None, None);
     }
 
     /// Back in space, facing away from a body.

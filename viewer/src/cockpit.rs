@@ -2,9 +2,9 @@
 
 use crate::bearings::{self, Bearings};
 use crate::controls::{self, Controls, Signs};
-use crate::display::{self, Goods, Screens};
+use crate::display::{self, Goods, Screens, Side};
 use crate::hud::{
-    GREEN, RED, WHITE, YELLOW, centered, dot, font, paint, sprite, text, width, wrap,
+    GREEN, RED, WHITE, YELLOW, centered, font, paint, paint_at, sprite, text, width, wrap,
 };
 use crate::library::{Library, is_russian, open_archive};
 use crate::render::Frame;
@@ -14,13 +14,12 @@ use parkan_formats::image::Palette;
 use parkan_formats::sprite::Sprite;
 use parkan_formats::starmap::StarMap;
 use parkan_space::class::{CLASSES, FIRST_DRONE};
-use parkan_space::flight::{BodyKind, FUEL, Flight, HATE, Role, Target};
+use parkan_space::flight::{BodyKind, FUEL, Flight, HATE, Role, Ship, Target};
 use parkan_space::names;
 use parkan_space::player::Player;
 use parkan_space::vector::{Vector, distance, length, scale, subtract};
 use std::path::Path;
 
-const AMBER: u32 = 0x00f0_b040;
 const BLUE: u32 = 0x0070_90ff;
 /// The window, from its middle.
 const WINDOW_SIDE: f64 = 280.0;
@@ -41,10 +40,15 @@ const DAY: u64 = 86_400;
 const MONTHS: [u64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 /// Pixels at a distance of one.
 const FOCAL: f64 = 320.0;
-const RADAR: [f64; 2] = [320.0, 397.0];
-const RADAR_RADIUS: f64 = 68.0;
-/// How flat the plane of the ship looks in the radar.
-const FLAT: f64 = 0.36;
+const MAGENTA: u32 = 0x00e0_20e0;
+const RADAR: [f64; 2] = [320.0, 396.0];
+/// What is further away than this is shown at the edge.
+const RADAR_REACH: f64 = 2000.0;
+const RADAR_SIZE: f64 = 68.0;
+/// How high something ahead is seen, as the radar is looked at from above.
+const RADAR_TILT: f64 = 28.0;
+/// Four sizes of each kind.
+const MARKERS: usize = 24;
 
 pub struct Cockpit {
     cabin: Sprite,
@@ -55,12 +59,15 @@ pub struct Cockpit {
     large: Font,
     goods: Goods,
     bearings: Bearings,
+    markers: Vec<Sprite>,
 }
 
 /// What the left display shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Page {
     Damage,
+    /// The ship that is the target.
+    Target,
     /// What can be chosen with the mouse.
     Menu,
     /// One of the things aboard, by its number.
@@ -76,7 +83,8 @@ impl Default for Page {
 impl Page {
     pub fn next(self, player: &Player) -> Self {
         let first = match self {
-            Self::Menu | Self::Damage => 0,
+            Self::Damage => return Self::Target,
+            Self::Menu | Self::Target => 0,
             Self::Hold(item) => item + 1,
         };
         let next = (first..player.items.len()).find(|&item| player.items[item] > 0);
@@ -90,6 +98,8 @@ pub struct Displays {
     pub signs: Signs,
     /// Nothing but space is seen.
     pub is_open: bool,
+    /// A pilot is seen on the right display.
+    pub is_called: bool,
     /// Where the mouse is, while it does not turn the ship.
     pub pointer: Option<[usize; 2]>,
 }
@@ -106,6 +116,9 @@ impl Cockpit {
             large: font(&library.system, "MEDIUM.NFT")?,
             goods: Goods::open(&pictures)?,
             bearings: Bearings::open(&pictures)?,
+            markers: (1..=MARKERS)
+                .map(|i| sprite(&pictures, &format!("MARKER{i:02}.NGB")))
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -120,15 +133,23 @@ impl Cockpit {
         let palette = &self.palette;
         self.screens.panel(frame, palette, &flight.player);
         self.screens.backs(frame, palette);
-        Self::radar(frame, flight);
+        self.radar(frame, flight);
         match displays.page {
             Page::Menu => self.controls.menu(frame, palette, flight.tick, displays.pointer),
             Page::Damage => self.screens.own_ship(frame, palette, &flight.player),
+            Page::Target => match flight.player.target {
+                Some(Target::Ship(id)) if flight.ships.contains_key(&id) => {
+                    self.ship(frame, flight, &flight.ships[&id], Side::Left);
+                }
+                _ => display::left(frame, &self.small, 0, WHITE, "NO TARGET"),
+            },
             Page::Hold(item) => {
                 self.goods.draw(frame, palette, &self.small, &flight.player, item);
             }
         }
-        self.target(frame, map, flight);
+        if !displays.is_called {
+            self.target(frame, map, flight);
+        }
         self.bearings.strips(frame, palette);
         self.titles(frame, map, flight);
         self.controls.icons(frame, palette, flight, displays.signs);
@@ -173,13 +194,10 @@ impl Cockpit {
         match flight.player.target {
             Some(Target::Ship(id)) if flight.ships.contains_key(&id) => {
                 let ship = &flight.ships[&id];
-                self.screens.other_ship(frame, &self.palette, ship);
+                self.ship(frame, flight, ship, Side::Right);
                 let clan = names::CLAN_NAMES[usize::from(ship.clan)];
                 let color = attitude(flight, ship.clan, ship.role);
-                let away = distance(ship.position, flight.player.position);
                 say(frame, 0, color, clan);
-                let words = format!("DISTANCE: {}", long(away));
-                display::caption(frame, &self.small, YELLOW, &words);
             }
             Some(Target::Body(body)) if body < flight.bodies.len() => {
                 let body = &flight.bodies[body];
@@ -196,6 +214,13 @@ impl Cockpit {
             }
             _ => say(frame, 0, WHITE, "NO TARGET"),
         }
+    }
+
+    fn ship(&self, frame: &mut Frame, flight: &Flight, ship: &Ship, side: Side) {
+        self.screens.other_ship(frame, &self.palette, ship, side);
+        let away = distance(ship.position, flight.player.position);
+        let words = format!("DISTANCE: {}", long(away));
+        display::caption(frame, &self.small, side, YELLOW, &words);
     }
 
     /// A box around the target, where to shoot, and the ring in the middle.
@@ -258,31 +283,43 @@ impl Cockpit {
         text(frame, &self.small, SPEED, YELLOW, &speed);
     }
 
-    fn radar(frame: &mut Frame, flight: &Flight) {
+    /// The target has the color of what it thinks of the player (`40ff40`).
+    fn radar(&self, frame: &mut Frame, flight: &Flight) {
         let player = &flight.player;
-        let range = player.radar();
-        let mut mark = |place: Vector, color: u32, size: i32| {
-            let away = player.frame.see(subtract(place, player.position));
-            if length(away) > range {
-                return;
-            }
-            let [right, down, ahead] = scale(away, RADAR_RADIUS / range);
-            let x = RADAR[0] + right;
-            let (floor, y) = (RADAR[1] - ahead * FLAT, RADAR[1] - ahead * FLAT + down * 0.93);
-            // A line to the plane of the ship.
-            let (low, high) = (floor.min(y) as i32, floor.max(y) as i32);
-            (low..high).for_each(|y| dot(frame, [x, f64::from(y)], color >> 1 & 0x007f_7f7f));
-            for i in 0..size * size {
-                dot(frame, [x + f64::from(i % size), y + f64::from(i / size)], color);
+        let mut places = Vec::new();
+        let mut mark = |place: Vector, kind: usize| {
+            let place = player.frame.see(subtract(place, player.position));
+            let away = length(place);
+            if away <= player.radar() {
+                places.push((scale(place, (RADAR_REACH / away.max(1.0)).min(1.0)), kind));
             }
         };
         for (&id, ship) in &flight.ships {
-            let targeted = player.target == Some(Target::Ship(id));
-            let size = if targeted { 4 } else { 3 };
-            mark(ship.position, attitude(flight, ship.clan, ship.role), size);
+            let kind = match attitude(flight, ship.clan, ship.role) {
+                _ if player.target != Some(Target::Ship(id)) => 0,
+                RED => 1,
+                GREEN | BLUE => 4,
+                _ => 5,
+            };
+            mark(ship.position, kind);
         }
-        flight.missiles.iter().for_each(|missile| mark(missile.position, AMBER, 2));
-        flight.capsules.iter().for_each(|capsule| mark(capsule.position, WHITE, 2));
+        flight.missiles.iter().for_each(|missile| mark(missile.position, 2));
+        flight.capsules.iter().for_each(|capsule| mark(capsule.position, 3));
+        // The lowest are behind the others.
+        places.sort_by(|(a, _), (b, _)| b[1].total_cmp(&a[1]));
+        for ([right, down, ahead], kind) in places {
+            let nearness = match ahead / RADAR_REACH {
+                0.5.. => 0,
+                0.0.. => 1,
+                -0.5.. => 2,
+                _ => 3,
+            };
+            let half = if kind == 2 || kind == 3 { 2.0 } else { 4.0 + nearness as f64 };
+            let x = RADAR[0] + right * RADAR_SIZE / RADAR_REACH - half;
+            let y = RADAR[1] + (down * RADAR_SIZE - ahead * RADAR_TILT) / RADAR_REACH - half;
+            let marker = &self.markers[kind * 4 + nearness];
+            paint_at(frame, marker, [x, y].map(|side| side as usize), &self.palette);
+        }
     }
 }
 
@@ -294,7 +331,7 @@ fn attitude(flight: &Flight, clan: u8, role: Role) -> u32 {
     match flight.relations[usize::from(clan)] {
         relation if relation < HATE => RED,
         relation if relation > -HATE => GREEN,
-        _ => WHITE,
+        _ => MAGENTA,
     }
 }
 
@@ -335,7 +372,7 @@ mod tests {
         player.items.fill(0);
         (player.items[2], player.items[FUEL]) = (1, 250);
         let mut page = Page::Damage;
-        for expected in [Page::Hold(2), Page::Hold(FUEL), Page::Damage] {
+        for expected in [Page::Target, Page::Hold(2), Page::Hold(FUEL), Page::Damage] {
             page = page.next(&player);
             assert_eq!(page, expected);
         }

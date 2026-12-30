@@ -4,7 +4,7 @@
 mod computer;
 mod mouse;
 
-use crate::cockpit::{Cockpit, Displays, clock};
+use crate::cockpit::{self, Cockpit, Displays, clock};
 use crate::controls::Signs;
 use crate::face::{Faces, Speaker};
 use crate::film::Projector;
@@ -24,9 +24,9 @@ use parkan_formats::font::Font;
 use parkan_formats::scenario;
 use parkan_formats::starmap::StarMap;
 use parkan_space::campaign::{Campaign, NoJump};
-use parkan_space::flight::{Event, ITEMS};
+use parkan_space::flight::{Event, ITEMS, ShipId, Target};
 use parkan_space::names;
-use parkan_space::player::{Controls, Player, Shares};
+use parkan_space::player::{Choice, Controls, Player, Shares};
 use parkan_space::vector::{Vector, distance};
 use parkan_space::visit::{Place, Stay};
 use serde::{Deserialize, Serialize};
@@ -69,11 +69,11 @@ const THE_END: &str = "THE SHIELD OF ARGUS IS DOWN. THE FLEET OF THE EMPIRE ENTE
 const POOR: i32 = 4;
 
 pub const HELP: [&str; 18] = [
-    "ARROWS, MOUSE: TURN     PAGE UP, HOME: ROLL",
+    "MOUSE, 4 6 8 2: TURN     PAGE UP, HOME: ROLL",
     "+ -: SPEED     X, *: BOOST     SPACE: FIRE",
     "ENTER: MISSILE     W: OTHER MISSILE     SHIFT: MINE",
     "I, O: DRONE OUT, BACK",
-    "TAB, Z: TARGET SHIP     V: PLANET     A: AUTOPILOT",
+    "LEFT, RIGHT, TAB: TARGET SHIP     V: PLANET     A: AUTOPILOT",
     "D, /: DOCK     TO LAND, FLY INTO A PLANET SLOWLY",
     "C: PAY WHAT THE SHIP ASKS",
     "N: NOTES     M: STAR MAP     BACKSPACE: LOOK BACK",
@@ -180,7 +180,7 @@ pub struct Voyage {
     /// Whether the button of the mouse is held to shoot.
     pub is_firing: bool,
     /// What the last pilot said.
-    heard: String,
+    heard: Option<(ShipId, String)>,
     small: Font,
     large: Font,
     page: Option<Page>,
@@ -229,7 +229,7 @@ impl Voyage {
             pointer: None,
             is_pointing: false,
             is_firing: false,
-            heard: String::new(),
+            heard: None,
             terminal: Terminal::open(folder, &session.library)?,
             displays: Displays::default(),
             messages: VecDeque::new(),
@@ -308,9 +308,10 @@ impl Voyage {
         // What is left of a quick movement works on.
         self.mouse = [self.mouse[0] - mouse[0], self.mouse[1] - mouse[1]].map(|left| left * 0.5);
         let turn = [
-            axis(&[KeyCode::ArrowRight], &[KeyCode::ArrowLeft]) + mouse[0],
-            axis(&[KeyCode::ArrowDown], &[KeyCode::ArrowUp]) + mouse[1],
-            axis(&[KeyCode::PageUp], &[KeyCode::Home]),
+            axis(&[KeyCode::Numpad6], &[KeyCode::Numpad4]) + mouse[0],
+            axis(&[KeyCode::ArrowDown, KeyCode::Numpad2], &[KeyCode::ArrowUp, KeyCode::Numpad8])
+                + mouse[1],
+            axis(&[KeyCode::PageUp, KeyCode::Numpad9], &[KeyCode::Home, KeyCode::Numpad7]),
         ];
         let pressed = std::mem::take(&mut self.pressed);
         let faster =
@@ -353,7 +354,9 @@ impl Voyage {
         }
         self.messages.retain(|(_, left)| *left > 0.0);
         self.flash = self.flash.map(|age| age + seconds).filter(|age| *age < 1.0);
-        self.speaker.take_if(|speaker| !speaker.advance(seconds));
+        if let Some(speaker) = &mut self.speaker {
+            speaker.advance(seconds);
+        }
         if self.has_page() || !self.is_in_space() {
             return Ok(());
         }
@@ -372,18 +375,28 @@ impl Voyage {
         Ok(())
     }
 
-    /// Shows the pilot who says something new.
+    /// Shows the pilot of the target, and the ship on the other display.
     fn watch_contact(&mut self) {
         let campaign = &self.state.campaign;
-        let Some(contact) = &campaign.contact else {
-            self.heard.clear();
+        let target = campaign.flight.player.target;
+        let caller = campaign.contact.as_ref().filter(|contact| {
+            target == Some(Target::Ship(contact.ship))
+                && campaign.flight.ships.contains_key(&contact.ship)
+        });
+        let Some(contact) = caller else {
+            if self.speaker.take().is_some() && self.displays.page == cockpit::Page::Target {
+                self.displays.page = cockpit::Page::default();
+            }
+            self.heard = None;
             return;
         };
-        let ship = campaign.flight.ships.get(&contact.ship);
-        if let Some(ship) = ship.filter(|_| contact.text != self.heard) {
-            self.heard.clone_from(&contact.text);
-            self.speaker = Some(Speaker::new(ship.clan, contact.mood, self.speaker.as_ref()));
-            let sound = DIALOGS[usize::from(ship.clan).min(DIALOGS.len() - 1)];
+        let heard = Some((contact.ship, contact.text.clone()));
+        if heard != self.heard {
+            self.heard = heard;
+            let clan = campaign.flight.ships[&contact.ship].clan;
+            self.speaker = Some(Speaker::new(clan, contact.mood, self.speaker.as_ref()));
+            self.displays.page = cockpit::Page::Target;
+            let sound = DIALOGS[usize::from(clan).min(DIALOGS.len() - 1)];
             self.sounds.push((sound, 0.4));
         }
     }
@@ -557,7 +570,7 @@ impl Voyage {
             }
             KeyCode::KeyW => {
                 player.missile = 1 - player.missile.min(1);
-                self.displays.page = crate::cockpit::Page::Hold(player.missile);
+                self.displays.page = cockpit::Page::Hold(player.missile);
             }
             KeyCode::ShiftLeft | KeyCode::ShiftRight => self.pressed.mine = true,
             KeyCode::KeyD | KeyCode::Slash | KeyCode::NumpadDivide => self.pressed.dock = true,
@@ -582,8 +595,16 @@ impl Voyage {
             KeyCode::F1 => {
                 self.displays.page = self.displays.page.next(&campaign.flight.player);
             }
-            KeyCode::Tab | KeyCode::ControlLeft | KeyCode::KeyZ => {
-                campaign.choose_target(key == KeyCode::KeyZ);
+            KeyCode::Tab
+            | KeyCode::ControlLeft
+            | KeyCode::KeyZ
+            | KeyCode::ArrowRight
+            | KeyCode::ArrowLeft => {
+                campaign.choose_target(match key {
+                    KeyCode::KeyZ | KeyCode::ArrowRight => Choice::Next,
+                    KeyCode::ArrowLeft => Choice::Previous,
+                    _ => Choice::Ahead,
+                });
                 self.sounds.push(("MARK.WAV", 0.6));
             }
             KeyCode::KeyV => campaign.choose_planet(),
@@ -604,15 +625,14 @@ impl Voyage {
         let campaign = &mut self.state.campaign;
         let player = &mut campaign.flight.player;
         if player.autopilot {
-            player.autopilot = false;
+            player.stop_autopilot();
             self.sounds.push(voice::AUTOPILOT_OFF);
             self.say("AUTOPILOT OFF");
-        } else if player.target.is_none() {
-            self.say("AUTOPILOT NEEDS A TARGET");
-        } else {
-            player.autopilot = true;
+        } else if campaign.flight.start_autopilot() {
             self.sounds.push(voice::AUTOPILOT_ON);
             self.say("AUTOPILOT ON");
+        } else {
+            self.say("AUTOPILOT NEEDS A TARGET");
         }
     }
 
@@ -685,7 +705,7 @@ impl Voyage {
             self.stars.flash(frame, age, self.cockpit.palette());
         }
         self.cockpit.draw(frame, &self.state.campaign.map, flight, self.displays());
-        if let Some(speaker) = &self.speaker {
+        if let Some(speaker) = self.speaker.as_ref().filter(|_| !self.displays.is_open) {
             self.faces.draw(frame, speaker, &self.small, self.cockpit.palette());
         }
         let messages: Vec<_> = self.messages.iter().map(|(message, _)| message.as_str()).collect();

@@ -46,7 +46,7 @@ pub struct System {
     pub position: [i32; 3],
     /// Always valid.
     pub planets: Range<usize>,
-    /// Clans that live here.
+    /// The clan that lives here, and the class of the large ships.
     pub clans: Vec<u8>,
     /// Of a kind of its own: 1 is the planet of the time machine.
     pub special: u8,

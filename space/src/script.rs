@@ -1,11 +1,12 @@
 //! Meetings that wait for the player in some systems.
 
 use crate::campaign::Campaign;
-use crate::class::CLASSES;
+use crate::class::{CLASSES, CRUISER};
 use crate::contact::{Contact, Mood};
 use crate::flight::{
     BodyKind, Capsule, Event, Flight, ITEMS, Maneuver, Role, Ship, ShipId, Target,
 };
+use crate::galaxy::{EMPTY, SECTOR_CLANS, UNKNOWN};
 use crate::vector::{Frame, Vector, add, distance, scale, subtract, unit};
 use parkan_formats::font::decode;
 use parkan_formats::scenario::{self, Newcomer};
@@ -139,11 +140,14 @@ impl Campaign {
         self.line(self.script.as_ref()?, id)
     }
 
-    /// Lets a ship of a meeting call the player.
+    /// Lets a ship of a meeting that is near call the player, who looks at it.
     fn speak(&mut self, script: &Script, id: ShipId) {
-        if self.flight.ships.contains_key(&id)
+        let Flight { ships, player, .. } = &self.flight;
+        let away = ships.get(&id).map(|ship| distance(ship.position, player.position));
+        if away.is_some_and(|away| away < player.radar())
             && let Some(text) = self.line(script, id)
         {
+            self.flight.player.target = Some(Target::Ship(id));
             self.say(text.clone());
             self.contact = Some(Contact { ship: id, text, mood: Mood::Calm, offer: None });
             self.flight.events.push(Event::Called(id));
@@ -157,14 +161,23 @@ impl Campaign {
             self.flight.capsules.push(Capsule { item, count: 1, position, goal: [0.0; 3] });
             return None;
         }
-        let builders = &self.map.systems[self.flight.system].clans;
-        let builder = builders.get(newcomer.builder).or(builders.first()).copied().unwrap_or(2);
-        let class = usize::from(builder).min(CLASSES.len() - 1);
+        let system = &self.map.systems[self.flight.system];
+        let natives = SECTOR_CLANS[usize::from(system.sector) % SECTOR_CLANS.len()];
+        let class =
+            system.clans.get(newcomer.builder).copied().map_or(
+                if newcomer.builder == 0 { usize::from(natives) } else { CRUISER },
+                |class| usize::from(class).min(CLASSES.len() - 1),
+            );
+        let home = nearest_planet(&self.flight, position);
+        let owner = match self.flight.bodies.get(home).map(|body| body.kind) {
+            Some(BodyKind::Planet(planet)) => self.map.planets[planet].clan,
+            _ => EMPTY,
+        };
         let clan = newcomer.clan.unwrap_or(match newcomer.role % ATTACK {
             2 => crate::flight::PIRATES,
-            _ => builder.min(8),
+            _ if owner < UNKNOWN => owner,
+            _ => natives,
         });
-        let home = nearest_planet(&self.flight, position);
         let target = match newcomer.target {
             scenario::Target::Player => Some(Target::Player),
             scenario::Target::Planet => Some(Target::Body(home)),

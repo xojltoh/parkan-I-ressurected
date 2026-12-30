@@ -62,6 +62,12 @@ chased by pirates calls, and tells the first news of the story to those who
 come aboard; then the event of the system is over. A ship says its line of the
 last event when it comes, when it leaves, and when it is called.
 
+Whoever says a line within reach of the radar becomes the target: the ship is
+seen on the left display and the pilot on the right one. The autopilot keeps
+its course. The second number in the list of clans of a system is not a clan,
+but the class of its large ships (7 to 9), which transports of a meeting have
+(`4016b8`); they belong to the clan of the nearest planet (`428937`).
+
 ## Landing (`416320`)
 
 The level is `LAB` with the picture of the planet modulo 23 plus 1, or

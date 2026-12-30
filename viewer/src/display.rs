@@ -81,6 +81,7 @@ const OWN: usize = LOOKS.len() - 1;
 
 pub struct Screens {
     backs: [Sprite; 2],
+    lamps: [Sprite; 2],
     ships: Vec<Vec<Sprite>>,
     gauge: Vec<Sprite>,
     scanner: Sprite,
@@ -117,6 +118,7 @@ impl Screens {
                 .iter()
                 .map(|look| ship(archive, letter, look.first))
                 .collect::<Result<_>>()?,
+            lamps: [picture("KABEX8")?, picture("KABEX7")?],
             gauge: (0..=FULL_GAUGE)
                 .map(|i| picture(&format!("DEFEN{i:02}")))
                 .collect::<Result<_>>()?,
@@ -133,7 +135,8 @@ impl Screens {
     }
 
     pub fn backs(&self, frame: &mut Frame, palette: &Palette) {
-        self.backs.iter().for_each(|back| paint(frame, back, palette));
+        // The lamp of the left display is lit, whose pages can be changed.
+        self.backs.iter().chain(&self.lamps).for_each(|back| paint(frame, back, palette));
     }
 
     pub fn own_ship(&self, frame: &mut Frame, palette: &Palette, player: &Player) {
@@ -141,10 +144,11 @@ impl Screens {
         self.ship(frame, palette, OWN, [LEFT, TOP], player.shield, is_broken);
     }
 
-    pub fn other_ship(&self, frame: &mut Frame, palette: &Palette, ship: &Ship) {
+    pub fn other_ship(&self, frame: &mut Frame, palette: &Palette, ship: &Ship, side: Side) {
         // The reactor has no picture.
         let is_broken = |part: usize| ship.damage & 2 << part != 0;
-        let corner = [RIGHT + INDENT, TOP - RAISED];
+        let left = if side == Side::Left { LEFT } else { RIGHT + INDENT };
+        let corner = [left, TOP - RAISED];
         self.ship(frame, palette, ship.class, corner, ship.hull, is_broken);
     }
 
@@ -263,6 +267,13 @@ fn globe(frame: &mut Frame, [x, y]: [f64; 2], radius: i32) {
     }
 }
 
+/// One of the two displays.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
 /// Pictures of what is aboard: 13 files, with two things side by side in each.
 pub struct Goods {
     pictures: Vec<Sprite>,
@@ -313,6 +324,7 @@ pub fn right(frame: &mut Frame, font: &Font, line: usize, color: u32, words: &st
 }
 
 /// Below a ship, whose picture reaches down to the last line.
-pub fn caption(frame: &mut Frame, font: &Font, color: u32, words: &str) {
-    text(frame, font, [RIGHT + LINES - 1, TOP + (LINES - 1) * LINE + 6], color, words);
+pub fn caption(frame: &mut Frame, font: &Font, side: Side, color: u32, words: &str) {
+    let left = if side == Side::Left { LEFT + 1 - LINES } else { RIGHT + LINES - 1 };
+    text(frame, font, [left, TOP + (LINES - 1) * LINE + 6], color, words);
 }

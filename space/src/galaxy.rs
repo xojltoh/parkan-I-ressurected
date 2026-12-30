@@ -8,8 +8,6 @@ pub const UNKNOWN: u8 = 8;
 pub const PARKAN: u8 = 7;
 /// Clans below this own planets; the others govern or pass through.
 const OWNERS: u8 = 7;
-/// Those that come from somewhere.
-const NATIVES: u8 = 6;
 
 const SECTORS: u8 = 6;
 /// Systems lie within a few times this from the middle.
@@ -19,7 +17,7 @@ const MAX_PLANETS: usize = 500;
 const MAX_SATELLITES: usize = 500;
 const NAMES: usize = 60;
 /// Who lives everywhere in a sector.
-const SECTOR_CLANS: [u8; SECTORS as usize] = [3, 1, 0, 5, 4, 2];
+pub(crate) const SECTOR_CLANS: [u8; SECTORS as usize] = [3, 1, 0, 5, 4, 2];
 
 /// Classes of stars, and up to which number of 100 each is chosen. The last
 /// digit is the size; 33 to 72 are giants, those from 81 come in pairs.
@@ -160,18 +158,12 @@ fn settle(map: &mut StarMap, random: &mut Random) {
     }
     let time_machine = count == 1 && map.systems.iter().all(|system| system.special != TIME_PLANET);
     let first = SECTOR_CLANS[usize::from(system.sector)];
-    let second = loop {
-        let clan = random.below_u8(NATIVES);
-        if clan != first {
-            break clan;
-        }
-    };
+    // A class of ships, which stands for who governs as well.
     let governor = PARKAN + random.below_u8(if start { 2 } else { 3 });
 
     let system = &mut map.systems[index];
     system.planets = map.planets.len()..map.planets.len() + count;
-    // The clan next to it is the one of the pirates here.
-    system.clans = if time_machine { vec![2, second] } else { vec![first, second] };
+    system.clans = vec![if time_machine { 2 } else { first }, governor];
     system.special = u8::from(time_machine);
     let many = u8::try_from(count).unwrap_or(u8::MAX);
     system.pirates = if start { 16 } else { random.below_u8(many) + 2 * many };
@@ -255,7 +247,7 @@ fn planet(
         (_, 0) => 0,
         (_, limit) => random.below_u8(limit),
     };
-    let natives = system.clans[random.below(system.clans.len())];
+    let natives = system.clans[0];
     debug_assert!(natives < OWNERS, "natives own planets");
     let guards = (2 * (mine + plant)).min(11);
     let settled = guards > 0;
@@ -357,9 +349,9 @@ mod tests {
             assert_eq!(names.len(), map.group_names.len(), "two groups have one name");
             for (i, system) in map.systems.iter().enumerate() {
                 assert!(system.planets.clone().all(|planet| map.planets[planet].system == i));
-                assert!(
-                    system.clans.windows(2).all(|pair| pair[0] != pair[1] || system.special > 0)
-                );
+                if let [natives, class] = system.clans[..] {
+                    assert!(natives < OWNERS && (PARKAN..=EMPTY).contains(&class));
+                }
             }
             for (i, planet) in map.planets.iter().enumerate() {
                 assert!(planet.satellites.clone().all(|moon| map.satellites[moon].planet == i));

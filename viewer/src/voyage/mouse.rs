@@ -31,6 +31,7 @@ impl Voyage {
     pub(super) fn displays(&self) -> Displays {
         Displays {
             pointer: self.pointer.filter(|_| self.is_pointing()),
+            is_called: self.speaker.is_some(),
             signs: Signs {
                 may_dock: self.messages.iter().any(|(text, _)| text == "D: DOCK"),
                 has_messages: !self.messages.is_empty(),
@@ -101,9 +102,14 @@ impl Voyage {
             Order::Damage => self.displays.page = cockpit::Page::Damage,
             Order::Hold => {
                 let player = &self.state.campaign.flight.player;
-                let next = self.displays.page.next(player);
-                let is_last = next == cockpit::Page::Damage;
-                self.displays.page = if is_last { next.next(player) } else { next };
+                let first = cockpit::Page::Target.next(player);
+                self.displays.page = match self.displays.page {
+                    page @ cockpit::Page::Hold(_) => match page.next(player) {
+                        cockpit::Page::Damage => first,
+                        next => next,
+                    },
+                    _ => first,
+                };
             }
             Order::Turn => {
                 self.press_in_space(KeyCode::F1);

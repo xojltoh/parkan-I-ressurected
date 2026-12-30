@@ -36,10 +36,10 @@ inside your own ship, too.
 
 | In space | | | |
 |---|---|---|---|
-| Arrows, mouse | turn | Page Up, Home | roll |
+| Mouse, number pad | turn | Page Up, Home | roll |
 | + -, X | speed, boost | Space, left button | fire |
 | Enter, W | missile, other kind | Shift | mine |
-| Tab, Z, V | target ship, next, planet | A | autopilot |
+| Left, Right, Tab, V | other target, ship ahead, planet | A | autopilot |
 | D | dock at a ship | C | pay what a ship asks |
 | I, O | drone out, back | M, N | star map, notes |
 | Right button | free the mouse, menu | F2 | hide the cockpit |

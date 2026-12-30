@@ -27,7 +27,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 /// Radians per unit of mouse movement.
 const SENSITIVITY: f32 = 0.0025;
 /// Taller windows are rendered at half resolution, then a third, and so on.
-const MAX_HEIGHT: u32 = 1100;
+const MAX_HEIGHT: usize = 1100;
 /// More pictures would only keep the processor busy.
 const PICTURE_TIME: Duration = Duration::from_micros(16_600);
 
@@ -46,6 +46,14 @@ pub const HELP: [&str; 13] = [
     "",
     "ESC: MENU",
 ];
+
+/// The corner and the size of the picture in a window, with the proportions of
+/// the original screen; what is left stays black.
+fn picture([width, height]: [usize; 2]) -> ([usize; 2], [usize; 2]) {
+    let [wide, high] = SCREEN;
+    let sides = [width.min(height * wide / high).max(1), height.min(width * high / wide).max(1)];
+    ([(width.max(1) - sides[0]) / 2, (height.max(1) - sides[1]) / 2], sides)
+}
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
 
@@ -319,11 +327,12 @@ impl App {
     fn point(&mut self, x: f64, y: f64) {
         let Some(surface) = &self.surface else { return };
         let size = surface.window().inner_size();
-        let sides = [(x, size.width), (y, size.height)];
-        let mut place = [0, 0];
-        for ((place, full), (at, side)) in place.iter_mut().zip(SCREEN).zip(sides) {
-            *place = (at.max(0.0) as usize * full / (side as usize).max(1)).min(full - 1);
-        }
+        let (corner, sides) = picture([size.width, size.height].map(|side| side as usize));
+        let place = [x, y].map(|at| at.max(0.0) as usize);
+        let place: [usize; 2] = std::array::from_fn(|i| {
+            let at = place[i].saturating_sub(corner[i]) * SCREEN[i] / sides[i].max(1);
+            at.min(SCREEN[i] - 1)
+        });
         self.pointer = place;
         if self.paused {
             self.menu.point(place);
@@ -433,8 +442,10 @@ impl App {
         else {
             return Ok(());
         };
-        let scale = height.get().div_ceil(MAX_HEIGHT);
-        let [w, h] = [width, height].map(|side| side.get().div_ceil(scale) as usize);
+        let size = [size.width, size.height].map(|side| side as usize);
+        let ([left, top], sides) = picture(size);
+        let scale = sides[1].div_ceil(MAX_HEIGHT);
+        let [w, h] = sides.map(|side| side.div_ceil(scale));
         if (self.frame.width, self.frame.height) != (w, h) {
             self.frame = Frame::new(w, h);
         }
@@ -466,9 +477,16 @@ impl App {
 
         surface.resize(width, height).map_err(|e| anyhow!("{e}"))?;
         let mut buffer = surface.buffer_mut().map_err(|e| anyhow!("{e}"))?;
-        let scale = scale as usize;
-        for (y, row) in buffer.chunks_mut(size.width as usize).enumerate() {
+        for (y, row) in buffer.chunks_mut(size[0]).enumerate() {
+            let Some(y) = y.checked_sub(top).filter(|&y| y < sides[1]) else {
+                row.fill(0);
+                continue;
+            };
             let source = &self.frame.pixels[y / scale * w..][..w];
+            let (before, row) = row.split_at_mut(left);
+            let (row, after) = row.split_at_mut(sides[0]);
+            before.fill(0);
+            after.fill(0);
             for (x, pixel) in row.iter_mut().enumerate() {
                 *pixel = source[x / scale];
             }
@@ -607,6 +625,22 @@ impl ApplicationHandler for App {
                 Some(voyage) => voyage.turn(x, y),
                 None => self.session.turn(-x as f32 * SENSITIVITY, -y as f32 * SENSITIVITY),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_keeps_its_proportions() {
+        assert_eq!(picture([960, 720]), ([0, 0], [960, 720]));
+        assert_eq!(picture([1920, 1080]), ([240, 0], [1440, 1080]));
+        assert_eq!(picture([800, 1000]), ([0, 200], [800, 600]));
+        for size in [[1, 1], [1, 900], [900, 1], [3024, 1964], [1001, 751]] {
+            let (corner, sides) = picture(size);
+            assert!((0..2).all(|i| sides[i] > 0 && corner[i] + sides[i] <= size[i]), "{size:?}");
         }
     }
 }

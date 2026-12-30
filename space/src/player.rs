@@ -1,7 +1,7 @@
 //! The player's ship: energy, damage, weapons and what it carries.
 
 use crate::class::{self, CLASSES, Class, GUN_POWER};
-use crate::flight::{BodyKind, EMBRYO, Event, FUEL, Flight, ITEMS, Owner, Target};
+use crate::flight::{BodyKind, EMBRYO, Event, FUEL, Flight, ITEMS, Owner, Ship, ShipId, Target};
 use crate::random::Random;
 use crate::vector::{
     Frame, Vector, across, add, distance, dot, length, passes, scale, subtract, unit,
@@ -49,6 +49,8 @@ const FASTEST_TURN: f64 = 12.0;
 /// With the autopilot, which also lets the time pass faster.
 const AUTOPILOT_SPEED: i32 = 4000;
 const AUTOPILOT_TURN: f64 = 0.06;
+/// How far from a ship the autopilot stops.
+const NEAR_SHIP: f64 = 3000.0;
 /// How far from the middle of a body the autopilot stops, in radii.
 const STOP: f64 = 4.0;
 /// How far from the middle of a star it passes, in radii.
@@ -87,6 +89,12 @@ pub struct Player {
     pub missile: usize,
     pub target: Option<Target>,
     pub autopilot: bool,
+    /// Where the autopilot goes, whatever is the target meanwhile.
+    #[serde(default)]
+    pub course: Option<Target>,
+    /// The body that was chosen last in this system.
+    #[serde(default)]
+    pub planet: Option<usize>,
     spin: Vector,
     next_shot: u64,
     next_missile: u64,
@@ -96,7 +104,20 @@ pub struct Player {
     next_repair: [u64; SYSTEMS],
 }
 
+/// Which ship to choose as the target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Choice {
+    /// The one nearest to the middle of the window.
+    Ahead,
+    Next,
+    Previous,
+}
+
 impl Player {
+    pub fn stop_autopilot(&mut self) {
+        (self.autopilot, self.course) = (false, None);
+    }
+
     pub fn can_shoot(&self, tick: u64) -> bool {
         self.next_shot <= tick && self.systems[system::GUN] > FAILING && self.charge >= SHOT_ENERGY
     }
@@ -125,6 +146,8 @@ impl Default for Player {
             missile: 0,
             target: None,
             autopilot: false,
+            course: None,
+            planet: None,
             spin: [0.0; 3],
             next_shot: 0,
             next_missile: 0,
@@ -318,16 +341,34 @@ impl Flight {
         }
     }
 
+    /// To the target, or from a ship that is near on to the chosen planet.
+    /// Returns whether there is one.
+    pub fn start_autopilot(&mut self) -> bool {
+        let player = &self.player;
+        let planet = player.planet.map(Target::Body);
+        let is_far = |target: &Target| {
+            let away = self.place(*target).map(|place| length(subtract(place, player.position)));
+            away.is_some_and(|away| away > NEAR_SHIP)
+        };
+        let target = player.target.filter(|target| {
+            planet.is_none() || matches!(target, Target::Body(_)) || is_far(target)
+        });
+        let course = target.or(planet);
+        self.player.course = course;
+        self.player.autopilot = course.is_some();
+        self.player.autopilot
+    }
+
     fn follow_autopilot(&mut self) {
-        let goal = self.player.target.and_then(|target| {
+        let goal = self.player.course.or(self.player.target).and_then(|target| {
             let radius = match target {
                 Target::Body(body) => self.bodies.get(body)?.radius * STOP,
-                _ => 3000.0,
+                _ => NEAR_SHIP,
             };
             Some((self.place(target)?, radius))
         });
         let Some((place, radius)) = goal else {
-            self.player.autopilot = false;
+            self.player.stop_autopilot();
             return;
         };
         let way = subtract(place, self.player.position);
@@ -337,7 +378,7 @@ impl Flight {
         let ahead = crate::vector::turn(player.frame.ahead, goal, AUTOPILOT_TURN);
         player.frame = player.frame.facing(ahead);
         if left <= 0.0 {
-            player.autopilot = false;
+            player.stop_autopilot();
             player.throttle = player.cruise();
             player.speed = player.throttle;
         } else if dot(ahead, goal) > 0.999 {
@@ -411,25 +452,25 @@ impl Flight {
         self.fire_missile(Owner::Player, kind, target, start);
     }
 
-    /// The ship nearest to the middle of the view, or the next one farther
-    /// away than the current one.
-    pub fn choose_target(&mut self, next: bool) {
+    /// Chooses one of the ships in reach of the radar.
+    pub fn choose_target(&mut self, choice: Choice) {
         let (player, radar) = (&self.player, self.player.radar());
-        let mut seen: Vec<_> = self
-            .ships
-            .iter()
-            .map(|(&id, ship)| (id, player.frame.see(subtract(ship.position, player.position))))
-            .map(|(id, place)| (id, place, dot(place, place).sqrt()))
-            .filter(|&(_, _, away)| away < radar)
-            .collect();
-        let chosen = if next {
-            seen.sort_by(|a, b| a.2.total_cmp(&b.2));
-            let current = seen.iter().position(|&(id, ..)| player.target == Some(Target::Ship(id)));
-            seen.get(current.map_or(0, |i| (i + 1) % seen.len()))
-        } else {
-            let aside = |&(_, place, away): &(u32, Vector, f64)| place[2] / away.max(1.0);
-            seen.iter().max_by(|a, b| aside(a).total_cmp(&aside(b)))
+        let see = |ship: &Ship| player.frame.see(subtract(ship.position, player.position));
+        let seen = self.ships.iter().map(|(&id, ship)| (id, see(ship)));
+        let seen: Vec<_> = seen.filter(|&(_, place)| length(place) < radar).collect();
+        // They keep their order, wherever they fly.
+        let current = seen.iter().position(|&(id, _)| player.target == Some(Target::Ship(id)));
+        let chosen = match choice {
+            Choice::Ahead => {
+                let ahead = |&(_, place): &(ShipId, Vector)| place[2] / length(place).max(1.0);
+                seen.iter().max_by(|a, b| ahead(a).total_cmp(&ahead(b)))
+            }
+            Choice::Next => seen.get(current.map_or(0, |i| (i + 1) % seen.len())),
+            Choice::Previous => match current {
+                Some(i) if i > 0 => seen.get(i - 1),
+                _ => seen.last(),
+            },
         };
-        self.player.target = chosen.map(|&(id, ..)| Target::Ship(id));
+        self.player.target = chosen.map(|&(id, _)| Target::Ship(id));
     }
 }

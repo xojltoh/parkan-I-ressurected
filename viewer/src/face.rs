@@ -1,7 +1,7 @@
 //! The pilots of other ships on the display of the cockpit. From `4119e0` in
 //! `PARKAN.EXE`.
 
-use crate::hud::{YELLOW, paint, paint_at, sprite, text, width};
+use crate::hud::{YELLOW, paint, paint_at, sprite, text};
 use crate::library::open_archive;
 use crate::render::Frame;
 use anyhow::Result;
@@ -17,11 +17,9 @@ const TICKS_PER_SECOND: f32 = 25.0;
 const BLINK: usize = 3;
 /// How many ticks the mouth moves.
 const SPEECH: usize = 36;
-/// How many seconds a pilot is seen.
-const TIME: f32 = 7.0;
-const CORNER: [usize; 2] = [460, 320];
-/// Where the name ends.
-const NAME: [usize; 2] = [608, 324];
+const CORNER: [usize; 2] = [468, 322];
+/// The emblem of the clan is a bit to the left of that.
+const EMBLEM: [usize; 2] = [464, 322];
 
 /// Where everything is, for each clan.
 struct Head {
@@ -30,6 +28,7 @@ struct Head {
     /// From the corner of the face, like the others.
     eyes: [usize; 2],
     mouth: [[usize; 2]; 2],
+    title: [i32; 2],
 }
 
 const fn head(
@@ -37,20 +36,21 @@ const fn head(
     face: [usize; 2],
     eyes: [usize; 2],
     mouth: [[usize; 2]; 2],
+    title: [i32; 2],
 ) -> Head {
-    Head { name, face, eyes, mouth }
+    Head { name, face, eyes, mouth, title }
 }
 
 /// In the order of the clans.
 const HEADS: [Head; 8] = [
-    head("OBERON", [25, 5], [10, 13], [[79, 24], [37, 81]]),
-    head("DAGGER", [0, 2], [8, 28], [[48, 54], [83, 54]]),
-    head("ASTRON", [32, 2], [16, 39], [[22, 68], [37, 81]]),
-    head("HAMMER", [20, 20], [0, 10], [[38, 56], [37, 81]]),
-    head("MATUBO", [15, 20], [22, 10], [[41, 38], [37, 81]]),
-    head("XENORD", [25, 5], [24, 9], [[25, 30], [63, 29]]),
-    head("HUMAN", [15, 10], [10, 13], [[39, 48], [37, 81]]),
-    head("PARKAN", [20, 9], [10, 10], [[62, 83], [47, 83]]),
+    head("OBERON", [25, 5], [10, 13], [[79, 24], [37, 81]], [80, 0]),
+    head("DAGGER", [0, 2], [8, 28], [[48, 54], [83, 54]], [110, 3]),
+    head("ASTRON", [32, 2], [16, 39], [[22, 68], [37, 81]], [73, 3]),
+    head("HAMMER", [20, 20], [0, 10], [[38, 56], [37, 81]], [87, -15]),
+    head("MATUBO", [15, 20], [22, 10], [[41, 38], [37, 81]], [90, -15]),
+    head("XENORD", [25, 5], [24, 9], [[25, 30], [63, 29]], [80, 0]),
+    head("HUMAN", [15, 10], [10, 13], [[39, 48], [37, 81]], [90, -5]),
+    head("PARKAN", [20, 9], [10, 10], [[62, 83], [47, 83]], [85, -4]),
 ];
 const PICTURES: usize = 14;
 
@@ -66,6 +66,7 @@ fn eyes(mood: Mood) -> &'static [usize] {
 
 pub struct Faces {
     back: Sprite,
+    emblems: Vec<Sprite>,
     heads: Vec<Vec<Sprite>>,
 }
 
@@ -86,10 +87,8 @@ impl Speaker {
         Self { clan, mood, before: last.map_or(Mood::Calm, |last| last.mood), age: 0.0 }
     }
 
-    /// Whether the pilot is still there.
-    pub fn advance(&mut self, seconds: f32) -> bool {
+    pub fn advance(&mut self, seconds: f32) {
         self.age += seconds;
-        self.age < TIME
     }
 
     /// The eyes go back from the old mood, then to the new one.
@@ -113,6 +112,9 @@ impl Faces {
         };
         Ok(Self {
             back: sprite(&archive, "CONDISP1.NGB")?,
+            emblems: (0..HEADS.len())
+                .map(|clan| sprite(&archive, &format!("CLANSP{clan}.NGB")))
+                .collect::<Result<_>>()?,
             heads: HEADS.iter().map(faces).collect::<Result<_>>()?,
         })
     }
@@ -134,9 +136,9 @@ impl Faces {
         for (picture, at) in Speaker::mouth(tick).into_iter().zip(head.mouth) {
             show(picture, at);
         }
-        let name = names::CLAN_NAMES[speaker.clan];
-        let x = NAME[0].saturating_sub(width(font, name));
-        text(frame, font, [x, NAME[1]], YELLOW, name);
+        paint_at(frame, &self.emblems[speaker.clan], EMBLEM, palette);
+        let place = [0, 1].map(|i| corner[i].saturating_add_signed(head.title[i] as isize));
+        text(frame, font, place, YELLOW, names::CLAN_NAMES[speaker.clan]);
     }
 }
 
